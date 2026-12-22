@@ -76,6 +76,7 @@ func filesUnder(t *testing.T, root string) []string {
 }
 
 func TestPutThenList(t *testing.T) {
+	t.Parallel()
 	r := real(t)
 	if files, err := r.List(t.Context()); err != nil || len(files) != 0 {
 		t.Fatalf("new archive: List() = %v, %v", files, err)
@@ -97,6 +98,7 @@ func TestPutThenList(t *testing.T) {
 }
 
 func TestPutReplacesAnOlderCopy(t *testing.T) {
+	t.Parallel()
 	r := real(t)
 	for _, content := range []string{"first", "second one"} {
 		if err := r.Put(t.Context(), local(t, content), clip()); err != nil {
@@ -122,6 +124,7 @@ func stage(t *testing.T, err error) string {
 }
 
 func TestPutSizeMismatch(t *testing.T) {
+	t.Parallel()
 	r := real(t)
 	short := wrap(t, r, `case "$*" in *--stat*) "$REAL" "$@" | sed 's/"Size": *7/"Size":6/' ;; *) exec "$REAL" "$@" ;; esac`)
 	if got := stage(t, short.Put(t.Context(), local(t, "footage"), clip())); got != "verify" {
@@ -133,6 +136,7 @@ func TestPutSizeMismatch(t *testing.T) {
 }
 
 func TestPutUploadFails(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"copyto", "moveto"} {
 		r := real(t)
 		broken := wrap(t, r, `case "$*" in *`+command+`*) echo "quota exceeded" >&2; exit 1 ;; *) exec "$REAL" "$@" ;; esac`)
@@ -150,6 +154,7 @@ func TestPutUploadFails(t *testing.T) {
 }
 
 func TestListErrors(t *testing.T) {
+	t.Parallel()
 	missing := real(t)
 	if err := os.RemoveAll(missing.Root); err != nil {
 		t.Fatal(err)
@@ -172,6 +177,7 @@ func TestListErrors(t *testing.T) {
 }
 
 func TestPutLost(t *testing.T) {
+	t.Parallel()
 	r := real(t)
 	n := clip()
 	if err := r.PutLost(t.Context(), n, "camera was offline"); err != nil {
@@ -195,6 +201,7 @@ func TestPutLost(t *testing.T) {
 }
 
 func TestDelete(t *testing.T) {
+	t.Parallel()
 	r := real(t)
 	if err := r.Put(t.Context(), local(t, "footage"), clip()); err != nil {
 		t.Fatal(err)
@@ -220,6 +227,7 @@ func TestDelete(t *testing.T) {
 }
 
 func TestCleanIncoming(t *testing.T) {
+	t.Parallel()
 	r := real(t)
 	if err := r.CleanIncoming(t.Context(), 24*time.Hour); err != nil {
 		t.Errorf("without an incoming folder: %v", err)
@@ -246,6 +254,7 @@ func TestCleanIncoming(t *testing.T) {
 }
 
 func TestTimeoutKillsRclone(t *testing.T) {
+	t.Parallel()
 	r := wrap(t, real(t), `sleep 30`)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
@@ -272,6 +281,7 @@ func TestEnvironmentDoesNotReachRclone(t *testing.T) {
 }
 
 func TestJoin(t *testing.T) {
+	t.Parallel()
 	for root, want := range map[string]string{"remote:": "remote:a/b", "remote:/x": "remote:/x/a/b", "remote:x/": "remote:x/a/b", "/tmp/r": "/tmp/r/a/b"} {
 		if got := (Rclone{Root: root}).at("a/b"); got != want {
 			t.Errorf("root %q: %q, want %q", root, got, want)
@@ -280,6 +290,7 @@ func TestJoin(t *testing.T) {
 }
 
 func TestPutWithoutLocalFile(t *testing.T) {
+	t.Parallel()
 	err := real(t).Put(t.Context(), filepath.Join(t.TempDir(), "gone.mp4"), clip())
 	if stage(t, err) != "upload" || !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("err = %v", err)
@@ -288,6 +299,7 @@ func TestPutWithoutLocalFile(t *testing.T) {
 
 // Only a size that was read back counts as verified.
 func TestPutCannotVerify(t *testing.T) {
+	t.Parallel()
 	for name, answer := range map[string]string{
 		"rclone fails":  `echo boom >&2; exit 1`,
 		"not JSON":      `echo oops`,
@@ -317,6 +329,7 @@ func TestPutLostWithoutTempFolder(t *testing.T) {
 }
 
 func TestErrorKeepsTheEndOfTheMessage(t *testing.T) {
+	t.Parallel()
 	r := wrap(t, real(t), `i=0; while [ $i -lt 300 ]; do echo "line $i"; i=$((i+1)); done >&2; echo "the reason" >&2; exit 1`)
 	_, err := r.List(t.Context())
 	if err == nil || !strings.HasSuffix(err.Error(), "the reason") || len(err.Error()) > 600 {

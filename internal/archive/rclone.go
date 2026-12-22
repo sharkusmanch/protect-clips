@@ -20,10 +20,12 @@ import (
 	"github.com/sharkusmanch/protect-clips/internal/clipname"
 )
 
+// An upload, its check and its move together must stay below the 10 minutes after which /livez
+// reports the service as stuck.
 const (
 	listTimeout   = 2 * time.Minute
-	uploadTimeout = 8 * time.Minute
-	quickTimeout  = 3 * time.Minute // stat, move, delete, mkdir
+	uploadTimeout = 7 * time.Minute
+	quickTimeout  = time.Minute // stat, move, delete, mkdir
 
 	exitDirNotFound = 3
 )
