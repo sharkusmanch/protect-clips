@@ -1,0 +1,19 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    "docker:pinDigests",
+    ":dependencyDashboard",
+    ":semanticCommits"
+  ],
+  "timezone": "America/Los_Angeles",
+  "packageRules": [
+    {
+      "description": "Merge minor, patch and digest updates once CI is green. CI runs the archive tests against the pinned rclone, so a broken rclone does not get through. Nothing is deployed until a version is tagged.",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ]
+}
