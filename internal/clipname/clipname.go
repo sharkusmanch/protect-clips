@@ -50,7 +50,7 @@ func (n Name) Path() string {
 	if n.Lost {
 		ext = "lost.json"
 	}
-	return fmt.Sprintf("%s/%s/%s %ds %s%s [%s].%s", folder(n.Camera), start.Format(dayFormat),
+	return fmt.Sprintf("%s/%s/%s %ds %s%s [%s].%s", Folder(n.Camera), start.Format(dayFormat),
 		start.Format(timeFormat), n.Seconds, n.Kind, flags, n.EventID, ext)
 }
 
@@ -103,8 +103,8 @@ func token(s string) string {
 	return s
 }
 
-// folder makes a camera name safe as a single folder name, keeping it readable.
-func folder(camera string) string {
+// Folder makes a camera name safe as a single folder name, keeping it readable.
+func Folder(camera string) string {
 	s := strings.TrimSpace(strings.Map(func(r rune) rune {
 		if strings.ContainsRune(`/\:*?"<>|`, r) || unicode.IsControl(r) || r == unicode.ReplacementChar {
 			return '_'
