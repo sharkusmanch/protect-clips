@@ -19,6 +19,7 @@ const (
 	Waiting    = "waiting"
 	Download   = "download"
 	Short      = "short"
+	LowRes     = "lowres"
 	Upload     = "upload"
 	Verify     = "verify"
 	TooLong    = "too_long"
@@ -27,12 +28,13 @@ const (
 )
 
 // MissingReasons are all values of the reason label of Missing.
-var MissingReasons = []string{Waiting, Download, Short, Upload, Verify, TooLong, NeverEnded, CameraHeld}
+var MissingReasons = []string{Waiting, Download, Short, LowRes, Upload, Verify, TooLong, NeverEnded, CameraHeld}
 
 // FailureReasons are the values of the reason label of Failures, by stage.
 var FailureReasons = map[string][]string{
 	Download: {"certificate", "connection", "disk", "login", "not_video", "status", "timeout", "truncated", "unreadable"},
 	Short:    {"short"},
+	LowRes:   {"lowres"},
 	Upload:   {"rclone", "timeout"},
 	Verify:   {"rclone", "timeout"},
 }

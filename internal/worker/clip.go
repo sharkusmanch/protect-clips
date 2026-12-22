@@ -18,8 +18,9 @@ import (
 
 const (
 	slack          = 2 * time.Second  // a clip may be this much shorter than its event, but not than half of it
-	shortWait      = 20 * time.Minute // how long to wait for the rest of the footage
-	shortTries     = 5                // and how often to look, as Protect may be away in the meantime
+	footageWait    = 20 * time.Minute // how long to wait for the rest of the footage, or for a better one
+	footageTries   = 5                // and how often to look, as Protect may be away in the meantime
+	lowResFinal    = 24 * time.Hour   // Protect has nothing better than low resolution for an event this old
 	maxPause       = time.Hour        // between attempts
 	maxUploadPause = 15 * time.Minute // between any uploads, while the archive refuses them
 )
@@ -81,22 +82,27 @@ func (w *Worker) save(ctx context.Context, c *clip) {
 		w.fail(ctx, c, metrics.Download, unreadable{err})
 		return
 	}
-	if want := time.Duration(e.EndMS-e.StartMS) * time.Millisecond; info.Duration < want-min(slack, want/2) {
-		// The camera may still be sending the rest. Protect only ever adds footage to a time range, so
-		// the last download is also the longest.
-		if c.shortSince.IsZero() {
-			c.shortSince = w.opt.Now()
-		}
-		if c.shorts++; c.shorts < shortTries || w.opt.Now().Before(c.shortSince.Add(shortWait)) {
-			w.fail(ctx, c, metrics.Short, fmt.Errorf("%v of footage for an event of %v", info.Duration, want))
-			return
-		}
-		name.Short = true
-	}
+	want := time.Duration(e.EndMS-e.StartMS) * time.Millisecond
 	w.mu.Lock()
 	pixels := w.cameras[e.CameraID].pixels
 	w.mu.Unlock()
+	name.Short = info.Duration < want-min(slack, want/2)
 	name.LowRes = info.Width*info.Height*10 < pixels*9
+	switch {
+	case name.Short:
+		// The camera may still be sending the rest. Protect only ever adds footage to a time range, so
+		// the last download is also the longest.
+		if w.wait(c) {
+			w.fail(ctx, c, metrics.Short, fmt.Errorf("%v of footage for an event of %v", info.Duration, want))
+			return
+		}
+	case name.LowRes && w.opt.Now().Sub(time.UnixMilli(e.EndMS)) < lowResFinal:
+		// In the first seconds after an event Protect sometimes has only the low-resolution footage ready.
+		if w.wait(c) {
+			w.fail(ctx, c, metrics.LowRes, fmt.Errorf("footage of %dx%d is below the camera's resolution", info.Width, info.Height))
+			return
+		}
+	}
 
 	if d := w.opt.Policy.Decide(e); d != event.Want {
 		w.log.Error("not uploading: the camera is not approved", "event_id", e.ID, "camera", name.Camera)
@@ -132,6 +138,15 @@ func (w *Worker) save(ctx context.Context, c *clip) {
 	w.m.Uploaded.WithLabelValues(name.Camera).Inc()
 	w.m.UploadedBytes.Add(float64(size))
 	w.verified(ctx, c, name, size)
+}
+
+// wait reports whether to try again later because Protect may have better footage then.
+func (w *Worker) wait(c *clip) bool {
+	if c.waitSince.IsZero() {
+		c.waitSince = w.opt.Now()
+	}
+	c.waits++
+	return c.waits < footageTries || w.opt.Now().Before(c.waitSince.Add(footageWait))
 }
 
 // nameOf returns the clip name for an event. The caller holds mu.
@@ -201,9 +216,9 @@ func (w *Worker) fail(ctx context.Context, c *clip, stage string, err error) {
 	defer w.mu.Unlock()
 	c.reason, c.lastError, c.nextTry = stage, err.Error(), now.Add(backoff(time.Minute, c.attempts, maxPause))
 	c.attempts++
-	if stage == metrics.Short {
-		c.nextTry = now.Add(backoff(time.Minute, c.shorts-1, maxPause))
-		if deadline := c.shortSince.Add(shortWait); now.Before(deadline) && c.nextTry.After(deadline) {
+	if stage == metrics.Short || stage == metrics.LowRes {
+		c.nextTry = now.Add(backoff(time.Minute, c.waits-1, maxPause))
+		if deadline := c.waitSince.Add(footageWait); now.Before(deadline) && c.nextTry.After(deadline) {
 			c.nextTry = deadline
 		}
 	}
@@ -218,8 +233,8 @@ func failureReason(stage string, err error) string {
 	var status protect.StatusError
 	var path *fs.PathError
 	switch {
-	case stage == metrics.Short:
-		return "short"
+	case stage == metrics.Short, stage == metrics.LowRes:
+		return stage
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case stage != metrics.Download:

@@ -111,14 +111,14 @@ const (
 
 // clip is a finished event without a verified clip.
 type clip struct {
-	event      event.Event
-	firstSeen  time.Time
-	reason     string
-	attempts   int
-	lastError  string
-	nextTry    time.Time
-	shortSince time.Time // when the footage was first found to be too short
-	shorts     int       // how often it was
+	event     event.Event
+	firstSeen time.Time
+	reason    string
+	attempts  int
+	lastError string
+	nextTry   time.Time
+	waitSince time.Time // when the footage was first found to be too short or in low resolution
+	waits     int       // how often it was
 }
 
 // file is a clip in the archive, or a record that there is none.
@@ -568,7 +568,7 @@ func (w *Worker) observe(events []event.Event) error {
 			c = &clip{firstSeen: now, reason: metrics.Waiting}
 			w.missing[e.ID] = c
 		} else if c.event.StartMS != e.StartMS || c.event.EndMS != e.EndMS {
-			c.nextTry, c.attempts, c.shortSince, c.shorts = time.Time{}, 0, time.Time{}, 0
+			c.nextTry, c.attempts, c.waitSince, c.waits = time.Time{}, 0, time.Time{}, 0
 		}
 		c.event = e
 		switch {

@@ -44,7 +44,7 @@ func TestSavesNewEvent(t *testing.T) {
 	r.want("downloaded_total", value(r.m.Downloaded.WithLabelValues("Yard")), 1)
 	r.want("uploaded_total", value(r.m.Uploaded.WithLabelValues("Yard")), 1)
 	r.want("events_seen_total", value(r.m.EventsSeen.WithLabelValues("Yard", "smartDetectZone")), 1)
-	r.want("missing series with a value", testutil.CollectAndCount(r.m.Missing), 16) // approved and held camera
+	r.want("missing series with a value", testutil.CollectAndCount(r.m.Missing), 18) // approved and held camera
 	r.wantMissing("Yard", "waiting", 0)
 	r.want("downloaded bytes", value(r.m.DownloadedBytes) > 100, true)
 	r.want("uploaded bytes", value(r.m.UploadedBytes), value(r.m.DownloadedBytes))
@@ -269,7 +269,7 @@ func TestExcludedCameraNeverExported(t *testing.T) {
 	if s := fmt.Sprintf("%+v", r.w.Status()); strings.Contains(s, "Bedroom") || !strings.Contains(s, "{ID:bed Name: State:excluded}") {
 		t.Errorf("status = %s", s)
 	}
-	if n := testutil.CollectAndCount(r.m.Missing); n != 16 {
+	if n := testutil.CollectAndCount(r.m.Missing); n != 18 {
 		t.Errorf("%d missing series, want none for the excluded camera", n)
 	}
 }

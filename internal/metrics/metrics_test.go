@@ -94,8 +94,8 @@ func TestSeriesStartAtZero(t *testing.T) {
 		t.Errorf("%d series for excluded events, want 4", got)
 	}
 	m.AddCamera("Yard")
-	if got := testutil.CollectAndCount(m.Missing); got != len(MissingReasons) || got != 8 {
-		t.Errorf("%d series for missing, want 8", got)
+	if got := testutil.CollectAndCount(m.Missing); got != len(MissingReasons) || got != 9 {
+		t.Errorf("%d series for missing, want 9", got)
 	}
 	if got := testutil.CollectAndCount(m.Failures); got < 10 {
 		t.Errorf("only %d series for failures", got)

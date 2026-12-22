@@ -23,7 +23,7 @@ current state. `camera` is the camera's folder name in the archive. Excluded cam
 | `oldest_missing_age_seconds` | gauge | `camera` | Age of the oldest one, not counting `too_long`, `never_ended` and `camera_held`. From the event's end or from when it was first seen, whichever is later |
 | `lost` | gauge | `camera` | Events recorded in the archive as impossible to save |
 
-Reasons: `waiting`, `download`, `short`, `upload`, `verify`, `too_long`, `never_ended`, `camera_held`.
+Reasons: `waiting`, `download`, `short`, `lowres`, `upload`, `verify`, `too_long`, `never_ended`, `camera_held`.
 
 ## What happened to each event?
 
@@ -42,6 +42,7 @@ Reasons: `waiting`, `download`, `short`, `upload`, `verify`, `too_long`, `never_
 |---|---|
 | `download` | `certificate`, `connection`, `disk`, `login`, `not_video`, `status`, `timeout`, `truncated`, `unreadable` |
 | `short` | `short` |
+| `lowres` | `lowres` |
 | `upload` | `rclone`, `timeout` |
 | `verify` | `rclone`, `timeout` |
 

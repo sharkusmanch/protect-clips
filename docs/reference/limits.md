@@ -10,6 +10,7 @@
 | Downloads | one at a time, at most 10 a minute, newest event first. After a failure the one that waited longest is next |
 | Longest event | 15 minutes, see [`MAX_EVENT_LENGTH`](settings.md) |
 | Clip shorter than its event | up to 2 seconds are accepted, but at most half of the event; more is retried for 20 minutes and at least 5 times, then saved as `short` |
+| Clip with under 90% of the camera's pixels | retried in the same way if the event ended less than a day ago, then saved as `lowres` |
 | Pause after a failed attempt | 1 minute, doubling up to 1 hour |
 | Pause between any uploads while the archive refuses them | 1 minute, doubling up to 15 minutes |
 | Event that has not ended | reported as `never_ended` after 1 hour |
