@@ -26,6 +26,9 @@ func real(t *testing.T) Rclone {
 	t.Helper()
 	bin, err := exec.LookPath("rclone")
 	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("rclone is not on PATH")
+		}
 		t.Skip("rclone is not on PATH")
 	}
 	conf := filepath.Join(t.TempDir(), "rclone.conf")

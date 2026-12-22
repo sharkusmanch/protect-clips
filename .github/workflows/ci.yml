@@ -5,13 +5,17 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call: # the release runs all of this again on the tagged commit
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  MIN_COVERAGE: 95
 
 jobs:
   test:
@@ -27,4 +31,36 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - run: go test -race -count=1 ./...
+      - name: go mod tidy
+        run: go mod tidy -diff
+      # The archive tests drive the same rclone as the image. Without one they fail when CI is set.
+      - name: Take rclone from the Dockerfile
+        run: |
+          docker build --target rclone --output "$RUNNER_TEMP/rclone" .
+          echo "$RUNNER_TEMP/rclone" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/rclone/rclone" version
+      - run: go test -race -count=1 -coverpkg=./... -coverprofile=cover.out ./...
+      - name: Coverage
+        run: |
+          go tool cover -func=cover.out | tee cover.txt | tail -1
+          awk -v min="$MIN_COVERAGE" '/^total:/ { sub("%", "", $3); if ($3 + 0 < min) { print "below " min "%"; exit 1 } }' cover.txt
+      - name: Fuzz the MP4 reader
+        run: go test -run '^$' -fuzz FuzzProbe -fuzztime 20s ./internal/mp4
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t protect-clips:test .
+      - name: Run it as the cluster does
+        run: |
+          run() { docker run --rm --read-only --tmpfs /tmp --cap-drop ALL "$@"; }
+          test "$(run protect-clips:test version)" = dev
+          test "$(docker image inspect -f '{{.Config.User}}' protect-clips:test)" = 10000:10000
+          run --entrypoint rclone protect-clips:test version
+          # Without settings it must say what is missing and stop.
+          if run protect-clips:test 2> err.txt; then echo "started without settings"; exit 1; fi
+          grep CAMERAS err.txt
