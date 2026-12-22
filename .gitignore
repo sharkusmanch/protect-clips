@@ -1,0 +1,5 @@
+.superpowers/
+/bin/
+/dist/
+*.mp4
+*.out
