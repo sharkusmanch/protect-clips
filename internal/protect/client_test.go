@@ -8,8 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,8 +36,9 @@ type fakeUDM struct {
 func newUDM(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)) *fakeUDM {
 	t.Helper()
 	u := &fakeUDM{handle: handle}
-	u.Server = httptest.NewTLSServer(http.HandlerFunc(u.serve))
-	u.Server.Config.ErrorLog = nil
+	u.Server = httptest.NewUnstartedServer(http.HandlerFunc(u.serve))
+	u.Config.ErrorLog = log.New(io.Discard, "", 0)
+	u.StartTLS()
 	t.Cleanup(u.Close)
 	return u
 }
@@ -156,15 +161,8 @@ func TestExportSendsExactTimes(t *testing.T) {
 		w.Header().Set("Content-Length", "4")
 		fmt.Fprint(w, "clip")
 	})
-	old := time.Local
-	t.Cleanup(func() { time.Local = old })
 	c := u.client(t, nil)
-	for _, zone := range []string{"UTC", "America/Los_Angeles", "America/Los_Angeles"} {
-		loc, err := time.LoadLocation(zone)
-		if err != nil {
-			t.Fatal(err)
-		}
-		time.Local = loc
+	for range 2 { // the old tool changed the times when it saw an event again
 		var buf bytes.Buffer
 		n, err := c.Export(t.Context(), "cam", 1766340263123, 1766340278113, &buf)
 		if err != nil || n != 4 || buf.String() != "clip" {
@@ -172,13 +170,26 @@ func TestExportSendsExactTimes(t *testing.T) {
 		}
 	}
 	want := "/proxy/protect/api/video/export?camera=cam&channel=0&end=1766340278113&start=1766340263123"
-	if len(u.paths) != 3 {
-		t.Fatalf("%d export requests, want 3", len(u.paths))
+	if len(u.paths) != 2 {
+		t.Fatalf("%d export requests, want 2", len(u.paths))
 	}
 	for _, p := range u.paths {
 		if p != want {
 			t.Errorf("request %q\n   want %q", p, want)
 		}
+	}
+}
+
+// Runs the test above, and the one that reads events, in a process with another time zone.
+func TestTimesInAnotherZone(t *testing.T) {
+	if os.Getenv("TZ") == "America/Los_Angeles" {
+		t.Skip("this is the other process")
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.v", "-test.run=^(TestExportSendsExactTimes|TestEventsParses)$")
+	cmd.Env = append(os.Environ(), "TZ=America/Los_Angeles")
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.Count(string(out), "--- PASS") != 2 {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 
