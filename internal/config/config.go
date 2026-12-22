@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // the image has no time zones
 )
 
 // Config is a complete, checked configuration.
@@ -22,6 +23,7 @@ type Config struct {
 	RcloneRoot         string // the archive's folder, such as remote:/clips
 	RcloneConfigSource string // may be read-only
 	MaxEventLength     time.Duration
+	Zone               *time.Location // of the times in file names
 
 	Purge            string // "off", "dry-run" or "on"
 	RetentionDays    int
@@ -110,6 +112,10 @@ func Load(getenv func(string) string) (Config, error) {
 		fail("PURGE", "must be off, dry-run or on")
 	}
 	var err error
+	zone := strings.TrimSpace(getenv("TZ"))
+	if c.Zone, err = time.LoadLocation(zone); err != nil || zone == "Local" {
+		fail("TZ", "%q is not a time zone such as Europe/Berlin", zone)
+	}
 	if c.RetentionDays, err = strconv.Atoi(or("RETENTION_DAYS", "365")); err != nil || c.RetentionDays < minRetention || c.RetentionDays > maxRetention {
 		fail("RETENTION_DAYS", "must be a number of days from %d to %d", minRetention, maxRetention)
 	}

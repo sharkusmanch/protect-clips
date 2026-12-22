@@ -283,6 +283,15 @@ func TestPurgeDoesNotHoldUpClips(t *testing.T) {
 	r.want("deletes in the end", len(r.deletes), 500)
 }
 
+// A round of slow deletions, or a slow listing of the older archive before it, is no reason for a restart.
+func TestHeartBeatsDuringAPurge(t *testing.T) {
+	r := purgeRig(t, PurgeOn, 30)
+	r.legacyTakes, r.delTakes = 6*time.Minute, 5*time.Minute
+	r.check = func() { r.want("livez", r.get("/livez"), "ok\n") }
+	r.run(4 * time.Hour)
+	r.want("deletes", len(r.deletes)+len(r.legacyDeletes), 31)
+}
+
 func TestPurgeWaitsForProtect(t *testing.T) {
 	r := purgeRig(t, PurgeOn, 3)
 	r.eventsErr = errors.New("down")

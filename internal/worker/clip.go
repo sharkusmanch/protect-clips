@@ -136,7 +136,8 @@ func (w *Worker) save(ctx context.Context, c *clip) {
 
 // nameOf returns the clip name for an event. The caller holds mu.
 func (w *Worker) nameOf(e event.Event) clipname.Name {
-	return clipname.Name{Camera: w.name(e.CameraID), StartMS: e.StartMS, Seconds: e.Seconds(), Kind: clipname.Kind(e), EventID: e.ID}
+	n := clipname.Name{Camera: w.name(e.CameraID), StartMS: e.StartMS, Seconds: e.Seconds(), Kind: clipname.Kind(e), EventID: e.ID}
+	return n.In(w.opt.Zone)
 }
 
 // verified records a clip that is in the archive, and then removes what it replaces.

@@ -19,13 +19,14 @@ const Incoming = "incoming"
 
 const (
 	dayFormat  = "2006-01-02"
-	timeFormat = "2006-01-02T15-04-05Z"
+	timeFormat = "2006-01-02T15-04-05Z0700" // Z for UTC, otherwise such as -0800
 )
 
 // Name is everything a path records. Seconds is the event's length, not the clip's.
 type Name struct {
 	Camera  string
 	StartMS int64
+	Offset  int // seconds east of UTC in which the path shows the start
 	Seconds int
 	Kind    string
 	EventID string
@@ -35,11 +36,17 @@ type Name struct {
 }
 
 var pattern = regexp.MustCompile(
-	`^([^/]+)/(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z) (\d+)s ([^/]+?)( short)?( lowres)? \[([0-9A-Za-z_-]+)\]\.(mp4|lost\.json)$`)
+	`^([^/]+)/(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:Z|[+-]\d{4})) (\d+)s ([^/]+?)( short)?( lowres)? \[([0-9A-Za-z_-]+)\]\.(mp4|lost\.json)$`)
 
-// Path is the clip's path below the archive root. Times are UTC.
+// In returns n with the start shown in another time zone.
+func (n Name) In(zone *time.Location) Name {
+	_, n.Offset = time.UnixMilli(n.StartMS).In(zone).Zone()
+	return n
+}
+
+// Path is the clip's path below the archive root.
 func (n Name) Path() string {
-	start := time.UnixMilli(n.StartMS).UTC()
+	start := time.UnixMilli(n.StartMS).In(time.FixedZone("", n.Offset))
 	flags, ext := "", "mp4"
 	if n.Short {
 		flags += " short"
@@ -71,17 +78,18 @@ func Parse(path string) (Name, error) {
 	if err != nil {
 		return Name{}, fmt.Errorf("clip name %q: %w", path, err)
 	}
+	_, offset := start.Zone()
 	return Name{
-		Camera: m[1], StartMS: start.UnixMilli(), Seconds: seconds, Kind: m[5], EventID: m[8],
+		Camera: m[1], StartMS: start.UnixMilli(), Offset: offset, Seconds: seconds, Kind: m[5], EventID: m[8],
 		Short: m[6] != "", LowRes: m[7] != "", Lost: m[9] != "mp4",
 	}, nil
 }
 
-// These keep a whole file name below 143 bytes, the most that rclone's crypt remote can store in a file
+// These keep a whole file name within 143 bytes, the most that rclone's crypt remote can store in a file
 // name of 255.
 const (
 	maxType = 30
-	maxKind = 50
+	maxKind = 49
 )
 
 // Kind describes what was detected, such as "smartDetectZone (person vehicle)". What does not fit

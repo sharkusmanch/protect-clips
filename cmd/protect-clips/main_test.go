@@ -196,10 +196,11 @@ func TestServicePurges(t *testing.T) {
 	f := setup(t, c)
 	c.add("wanted", yard, time.Minute)
 	older := filepath.Join(filepath.Dir(f.root), "older")
-	f.vars["PURGE"], f.vars["RETENTION_DAYS"], f.vars["RCLONE_LEGACY_ROOT"] = "on", "100", "clips:/older"
-	today := time.Now().UTC().Format(time.DateOnly)
+	f.vars["PURGE"], f.vars["RETENTION_DAYS"], f.vars["RCLONE_LEGACY_ROOT"] = "on", "1000", "clips:/older"
+	f.vars["TZ"] = "Asia/Kolkata"
+	today, before := time.Now().UTC().Format(time.DateOnly), time.Now().AddDate(0, 0, -900).UTC().Format(time.DateOnly)
 	gone := []string{filepath.Join(f.root, "Yard/2020-01-01/2020-01-01T00-00-00Z 15s motion [ancient].mp4"), filepath.Join(older, "Yard/2020-01-01/a b.mp4")}
-	stays := []string{filepath.Join(f.root, "Yard/2020-01-01/notes.txt"), filepath.Join(older, "Yard", today, "a.mp4"), filepath.Join(older, "2020-01-01/a.mp4")}
+	stays := []string{filepath.Join(f.root, "Yard/2020-01-01/notes.txt"), filepath.Join(older, "Yard", today, "a.mp4"), filepath.Join(older, "Yard", before, "a.mp4"), filepath.Join(older, "2020-01-01/a.mp4")}
 	for _, p := range append(gone, stays...) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
@@ -214,12 +215,16 @@ func TestServicePurges(t *testing.T) {
 	go func() { code <- f.app.run(ctx, nil) }()
 	eventually(t, "purged", func() bool {
 		m := httpGet(f.app.public, "/metrics")
-		return strings.Contains(m, `protect_clips_purged_total{folder="new"} 1`) && strings.Contains(m, `protect_clips_purged_total{folder="old"} 1`) &&
-			strings.Contains(m, `protect_clips_archive_files{folder="old"} 2`) && strings.Contains(m, `protect_clips_verified_total{camera="Yard"} 1`)
+		done := strings.Contains(m, `{check="purge"}`) && !strings.Contains(m, `{check="purge"} 0`)
+		return done && strings.Contains(m, `protect_clips_purged_total{folder="new"} 1`) && strings.Contains(m, `protect_clips_purged_total{folder="old"} 1`) &&
+			strings.Contains(m, `protect_clips_archive_files{folder="old"} 3`) && strings.Contains(m, `protect_clips_verified_total{camera="Yard"} 1`)
 	})
 	stop()
 	if got := <-code; got != 0 {
 		t.Errorf("exit code %d: %s", got, f.err)
+	}
+	if saved, _ := filepath.Glob(filepath.Join(f.root, "Yard/*/*+0530 15s motion [[]wanted].mp4")); len(saved) != 1 {
+		t.Errorf("the name has no local time: %v", f.clips(t))
 	}
 	for _, p := range gone {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {

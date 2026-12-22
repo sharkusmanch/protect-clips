@@ -33,7 +33,7 @@ func TestDefaults(t *testing.T) {
 	if c.URL != "https://192.0.2.1" || c.Username != "user" || c.Password != "hunter2 secret" || c.CertSHA256 != strings.Repeat("ab", 32) ||
 		c.RcloneRoot != "remote:/clips" || c.RcloneConfigSource != "/etc/rclone/rclone.conf" || c.MaxEventLength != 15*time.Minute ||
 		fmt.Sprint(c.Cameras) != "map["+idA+":true]" || len(c.IgnoreCameras) != 0 ||
-		c.Purge != "off" || c.RetentionDays != 365 || c.RcloneLegacyRoot != "" {
+		c.Zone != time.UTC || c.Purge != "off" || c.RetentionDays != 365 || c.RcloneLegacyRoot != "" {
 		t.Errorf("config = %+v", c)
 	}
 }
@@ -42,6 +42,15 @@ func TestOverrides(t *testing.T) {
 	c, err := Load(env(map[string]string{"RCLONE_CONFIG_SOURCE": "/x", "MAX_EVENT_LENGTH": "20m", "UFP_ADDRESS": " https://udm.example:8443/ "}))
 	if err != nil || c.RcloneConfigSource != "/x" || c.MaxEventLength != 20*time.Minute || c.URL != "https://udm.example:8443" {
 		t.Errorf("config = %+v, %v", c, err)
+	}
+}
+
+func TestTimeZone(t *testing.T) {
+	for _, tz := range []string{"America/Los_Angeles", " Europe/Berlin ", "UTC"} {
+		c, err := Load(env(map[string]string{"TZ": tz}))
+		if err != nil || c.Zone.String() != strings.TrimSpace(tz) {
+			t.Errorf("TZ=%q: %v, %v", tz, c.Zone, err)
+		}
 	}
 }
 
@@ -110,6 +119,7 @@ func TestLoadRejects(t *testing.T) {
 		{"RCLONE_ROOT", ""}, {"RCLONE_ROOT", "remote:"}, {"RCLONE_ROOT", "remote:/"}, {"RCLONE_ROOT", "/"},
 		{"CAMERAS", ""}, {"CAMERAS", " , "}, {"CAMERAS", "Yard"}, {"CAMERAS", idA + "," + idB[1:]}, {"CAMERAS", idA + idB}, {"CAMERAS", strings.ToUpper(idA)},
 		{"IGNORE_CAMERAS", "Yard"}, {"IGNORE_CAMERAS", idA},
+		{"TZ", "Amerika/Los_Angeles"}, {"TZ", "Local"}, {"TZ", "PST"}, {"TZ", "../etc/passwd"},
 		{"PURGE", "yes"}, {"PURGE", "ON"}, {"PURGE", "true"},
 		{"RETENTION_DAYS", "31"}, {"RETENTION_DAYS", "0"}, {"RETENTION_DAYS", "-365"}, {"RETENTION_DAYS", "1y"}, {"RETENTION_DAYS", "36501"},
 		{"RCLONE_LEGACY_ROOT", "remote:"}, {"RCLONE_LEGACY_ROOT", "remote:/"}, {"RCLONE_LEGACY_ROOT", "/"},

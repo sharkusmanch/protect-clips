@@ -77,6 +77,47 @@ func TestPathIgnoresLocalZone(t *testing.T) {
 	}
 }
 
+func zone(t *testing.T, name string) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loc
+}
+
+// 18:04 UTC is another day in Tokyo.
+func TestPathInAZone(t *testing.T) {
+	for name, want := range map[string]string{
+		"UTC":                 "Front/2025-12-21/2025-12-21T18-04-23Z 15s ",
+		"America/Los_Angeles": "Front/2025-12-21/2025-12-21T10-04-23-0800 15s ",
+		"Asia/Tokyo":          "Front/2025-12-22/2025-12-22T03-04-23+0900 15s ",
+		"Asia/Kolkata":        "Front/2025-12-21/2025-12-21T23-34-23+0530 15s ",
+	} {
+		n := example().In(zone(t, name))
+		if got := n.Path(); !strings.HasPrefix(got, want) {
+			t.Errorf("in %s: Path() = %q, want %q...", name, got, want)
+		}
+		n.StartMS = 1766340263000
+		if got, err := Parse(n.Path()); err != nil || got != n {
+			t.Errorf("in %s: Parse gave %+v, %v, want %+v", name, got, err, n)
+		}
+	}
+}
+
+// When the clocks go back, 01:30 comes twice.
+func TestClocksGoBack(t *testing.T) {
+	first := example()
+	first.StartMS = time.Date(2025, 11, 2, 8, 30, 0, 0, time.UTC).UnixMilli()
+	second := first
+	second.StartMS += time.Hour.Milliseconds()
+	la := zone(t, "America/Los_Angeles")
+	a, b := first.In(la).Path(), second.In(la).Path()
+	if !strings.Contains(a, "T01-30-00-0700 ") || !strings.Contains(b, "T01-30-00-0800 ") {
+		t.Errorf("names are %q and %q", a, b)
+	}
+}
+
 func TestOddCameraNames(t *testing.T) {
 	for in, want := range map[string]string{
 		"a/b":        "a_b",
@@ -116,6 +157,9 @@ func TestParseRejects(t *testing.T) {
 		"x/" + good,
 		strings.Replace(good, "/2025-12-21/", "/2025-12-22/", 1), // folder and name disagree
 		strings.Replace(good, "T18-04", "T28-04", 1),
+		strings.Replace(good, "Z 15s", " 15s", 1), // no zone
+		strings.Replace(good, "Z 15s", "-9900 15s", 1),
+		strings.Replace(good, "Z 15s", "-08 15s", 1),
 		strings.Replace(good, "Z 15s", "Z 99999999999999999999s", 1),
 	} {
 		if n, err := Parse(p); err == nil {
@@ -148,14 +192,19 @@ func TestKind(t *testing.T) {
 // rclone's crypt remote takes names of up to 143 bytes where a file name may have 255.
 func TestNamesStayShort(t *testing.T) {
 	long := strings.Repeat("x", 60)
-	for _, e := range []event.Event{
+	events := []event.Event{
 		{Type: "smartDetectZone", Detections: strings.Fields("person vehicle animal package licensePlate face alrmSmoke")},
 		{Type: "smartDetectZone", Detections: []string{long}},
 		{Type: long, Detections: []string{"person"}},
 		{Type: long + long},
-	} {
+	}
+	for i := range long {
+		events = append(events, event.Event{Type: long, Detections: []string{long[:i]}}, event.Event{Type: long[:i]})
+	}
+	for _, e := range events {
 		n := example()
 		n.Kind, n.Seconds, n.Short, n.LowRes, n.Lost = Kind(e), 86400, true, true, true
+		n = n.In(zone(t, "America/Los_Angeles"))
 		p := n.Path()
 		if name := p[strings.LastIndex(p, "/")+1:]; len(name) > 143 {
 			t.Errorf("%d bytes: %s", len(name), name)

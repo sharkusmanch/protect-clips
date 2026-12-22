@@ -78,8 +78,9 @@ type rig struct {
 	delErr   error
 	cleanErr error
 
-	delErrFor func(path string) error // for both archives
-	delTakes  time.Duration
+	delErrFor   func(path string) error // for both archives
+	delTakes    time.Duration
+	legacyTakes time.Duration
 
 	// older archive
 	legacy        map[string]archive.File
@@ -313,6 +314,7 @@ type legacyStore struct{ *rig }
 
 func (s legacyStore) List(context.Context) ([]archive.File, error) {
 	s.legacyLists++
+	s.spend(s.legacyTakes)
 	if s.legacyErr != nil {
 		return nil, s.legacyErr
 	}
@@ -325,6 +327,7 @@ func (s legacyStore) Delete(_ context.Context, path string) error {
 			return err
 		}
 	}
+	s.spend(s.delTakes)
 	s.legacyDeletes = append(s.legacyDeletes, path)
 	delete(s.legacy, path)
 	return nil

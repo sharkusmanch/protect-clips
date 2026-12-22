@@ -581,3 +581,36 @@ func TestStatusIsSorted(t *testing.T) {
 	}
 	r.want("order", ids, []string{"d", "a", "b", "c"})
 }
+
+// The names are for people, so they can have local times. An event stays the same one in another zone.
+func TestLocalTimesInNames(t *testing.T) {
+	la, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t)
+	r.opt.Zone = la
+	r.restart()
+	r.add("a", 14*hour, length) // it started on 2025-12-21 at 03:59:45 UTC
+	r.run(5 * minute)
+	r.want("saved", r.puts, "[Yard/2025-12-20/2025-12-20T19-59-45-0800 15s smartDetectZone (person) [a].mp4]")
+	for _, z := range []*time.Location{time.UTC, la} {
+		r.opt.Zone = z
+		r.restart()
+		r.run(5 * minute)
+		r.want("exports after a restart in "+z.String(), len(r.exports), 1)
+		r.wantMissing("Yard", "waiting", 0)
+	}
+}
+
+func TestStatusShowsLocalTimes(t *testing.T) {
+	r := newRig(t)
+	r.opt.Zone = time.FixedZone("", -8*3600)
+	r.restart()
+	r.add("a", 2*hour, length)
+	r.footage = func(export) ([]byte, error) { return nil, errors.New("no") }
+	r.run(5 * minute)
+	if s := r.get("/status"); !strings.Contains(s, "2025-12-21T07:59:45-08:00") {
+		t.Errorf("/status = %s", s)
+	}
+}

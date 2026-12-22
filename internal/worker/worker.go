@@ -58,8 +58,9 @@ type Options struct {
 	Purge       string        // what to do with clips older than KeepDays: PurgeOff, PurgeDryRun or PurgeOn
 	KeepDays    int
 	PurgeEvery  time.Duration
-	PurgeMax    int    // deletions per purge
-	Legacy      Legacy // an older archive to purge as well; may be nil
+	PurgeMax    int            // deletions per purge
+	Legacy      Legacy         // an older archive to purge as well; may be nil
+	Zone        *time.Location // of the times in file names and in Status
 	TempDir     string
 	Now         func() time.Time
 	Sleep       func(context.Context, time.Duration) error
@@ -73,7 +74,7 @@ func DefaultOptions() Options {
 		FullEvery: 6 * time.Hour, FullDays: 31,
 		ListEvery: time.Hour, ExportEvery: 6 * time.Second,
 		Purge: PurgeOff, KeepDays: 365, PurgeEvery: 24 * time.Hour, PurgeMax: 500,
-		TempDir: os.TempDir(), Now: time.Now, Sleep: sleep,
+		Zone: time.UTC, TempDir: os.TempDir(), Now: time.Now, Sleep: sleep,
 	}
 }
 
@@ -692,7 +693,7 @@ func (w *Worker) Status() web.Status {
 	for _, c := range w.missing {
 		s.Missing = append(s.Missing, web.MissingClip{
 			EventID: c.event.ID, Camera: w.name(c.event.CameraID), Type: clipname.Kind(c.event),
-			Start:   time.UnixMilli(c.event.StartMS).UTC().Format(time.RFC3339),
+			Start:   time.UnixMilli(c.event.StartMS).In(w.opt.Zone).Format(time.RFC3339),
 			Seconds: c.event.Seconds(), Reason: c.reason, Attempts: c.attempts, LastError: c.lastError,
 		})
 	}

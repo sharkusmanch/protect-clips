@@ -148,7 +148,7 @@ func (a app) serve(ctx context.Context) error {
 	}
 	defer cleanup()
 	opt := worker.DefaultOptions()
-	opt.Policy, opt.MaxLength = p.policy, p.cfg.MaxEventLength
+	opt.Policy, opt.MaxLength, opt.Zone = p.policy, p.cfg.MaxEventLength, p.cfg.Zone
 	opt.Purge, opt.KeepDays = p.cfg.Purge, p.cfg.RetentionDays
 	if p.cfg.RcloneLegacyRoot != "" {
 		opt.Legacy = archive.Rclone{Bin: p.store.Bin, Config: p.store.Config, Root: p.cfg.RcloneLegacyRoot}
@@ -175,7 +175,7 @@ func (a app) serve(ctx context.Context) error {
 		}()
 	}
 	log.Info("started", "version", version, "cameras", len(p.cfg.Cameras), "ignored_cameras", len(p.cfg.IgnoreCameras),
-		"purge", p.cfg.Purge, "retention_days", p.cfg.RetentionDays)
+		"time_zone", p.cfg.Zone.String(), "purge", p.cfg.Purge, "retention_days", p.cfg.RetentionDays)
 	_ = w.Run(ctx) // it only ever ends with the context
 	select {
 	case err := <-failed:
