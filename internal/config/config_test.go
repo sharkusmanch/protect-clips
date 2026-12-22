@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"maps"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -91,5 +93,25 @@ func TestAllMistakesAreReported(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s is not in %v", name, err)
 		}
+	}
+}
+
+// The reference lists exactly the settings that are read.
+func TestSettingsAreDocumented(t *testing.T) {
+	read := map[string]bool{}
+	good := env(nil)
+	if _, err := Load(func(name string) string { read[name] = true; return good(name) }); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../../docs/reference/settings.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	documented := map[string]bool{}
+	for _, row := range regexp.MustCompile("(?m)^\\| `([A-Z0-9_]+)` \\|").FindAllStringSubmatch(string(raw), -1) {
+		documented[row[1]] = true
+	}
+	if !maps.Equal(read, documented) {
+		t.Errorf("documented %v\n     read %v", documented, read)
 	}
 }

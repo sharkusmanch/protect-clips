@@ -14,61 +14,33 @@ without such a clip is a metric, so you can alert on it.
 It uses Protect's private API, since the official one cannot export clips. A Protect update can break it;
 the metrics then show it.
 
-## Settings
+## Documentation
 
-| Variable | Meaning |
-|---|---|
-| `UFP_ADDRESS` | The console's address, with an optional port |
-| `UFP_USERNAME`, `UFP_PASSWORD` | A local account that can view the cameras |
-| `UFP_CERT_SHA256` | SHA-256 fingerprint of the console's certificate (below) |
-| `CAMERAS` | IDs of the cameras to save, separated by commas, spaces or new lines |
-| `IGNORE_CAMERAS` | IDs of the cameras never to save |
-| `RCLONE_ROOT` | The archive's folder, such as `remote:/clips` |
-| `RCLONE_CONFIG_SOURCE` | rclone's configuration, `/etc/rclone/rclone.conf` by default. May be read-only |
-| `MAX_EVENT_LENGTH` | Longer events are reported instead of saved. `15m` by default, `1h` at most |
+**Learn**: [Save your first clip](docs/tutorials/save-your-first-clip.md), on your own computer.
 
-The certificate's fingerprint:
+**Do**
+- [Run it in Kubernetes](docs/how-to/run-in-kubernetes.md)
+- [Add or ignore a camera](docs/how-to/add-or-ignore-a-camera.md)
+- [Alert on missing clips](docs/how-to/alert-on-missing-clips.md)
+- [Deal with a missing clip](docs/how-to/deal-with-a-missing-clip.md)
+- [Renew the certificate fingerprint](docs/how-to/renew-the-certificate-fingerprint.md)
+- [Release a version](docs/how-to/release-a-version.md)
 
-    openssl s_client -connect <address>:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+**Look up**
+- [Settings](docs/reference/settings.md)
+- [Commands and endpoints](docs/reference/commands-and-endpoints.md)
+- [Metrics](docs/reference/metrics.md)
+- [File names](docs/reference/file-names.md)
+- [Limits and intervals](docs/reference/limits.md)
 
-`protect-clips check` tests all settings: it lists the cameras with their IDs, downloads one clip and lists
-the archive, and saves nothing. The archive's folder must exist for it; the service creates it.
-
-The service needs a writable temporary folder with room for one clip (`TMPDIR`, `/tmp` by default). Run one
-instance only.
-
-## File names
-
-    <camera>/2025-12-21/2025-12-21T18-04-23Z 15s smartDetectZone (person) [<event id>].mp4
-
-Times are UTC, and the length is the event's. ` short` or ` lowres` before the ID marks footage that is
-shorter than the event or below the camera's resolution. Don't rename the files: their names are how the
-service knows what it has.
-
-## Missing clips
-
-Failed clips are retried for as long as Protect may still have the footage, with growing pauses up to an
-hour. `/status` lists every missing clip with its last error. To give up on one:
-
-    protect-clips accept <event id> --reason "the camera was offline"
-
-That leaves a small `.lost.json` record in the archive. Events that are still missing after 29 days get one
-too.
-
-If a listing of the archive shows over 5% fewer files than before, it is not believed and nothing changes.
-After removing files on purpose, restart the service.
-
-## Endpoints
-
-On port 8080: `/metrics` (all names start with `protect_clips_`), `/livez` (fails when the worker has been
-stuck for 10 minutes, but not when Protect or the archive is down) and `/status`. On loopback port 8081:
-`POST /accept`, for the command above.
+**Understand**
+- [How it knows what is missing](docs/explanation/how-it-knows-what-is-missing.md)
+- [What it trusts, and what it cannot tell](docs/explanation/trust-and-limits.md)
 
 ## Development
 
     go test ./...
 
-The archive tests need `rclone` on the `PATH` and are skipped without it. A `v*` tag on `main` runs all tests
-again and publishes `ghcr.io/sharkusmanch/protect-clips` with a build attestation:
+The archive tests need `rclone` on the `PATH` and are skipped without it.
 
-    gh attestation verify oci://ghcr.io/sharkusmanch/protect-clips:<version> --owner sharkusmanch
+Licensed under the [MIT licence](LICENSE).

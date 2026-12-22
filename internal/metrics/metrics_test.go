@@ -2,6 +2,8 @@ package metrics
 
 import (
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +55,27 @@ func TestAllSpecMetricsExist(t *testing.T) {
 	}
 	if got := names(t, m); !slices.Equal(got, want) {
 		t.Errorf("metrics\n got %q\nwant %q", got, want)
+	}
+	// The reference lists exactly these, and every value of the reason labels.
+	raw, err := os.ReadFile("../../docs/reference/metrics.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var documented []string
+	for _, row := range regexp.MustCompile("(?m)^\\| `([a-z_]+)` \\| (?:gauge|counter|histogram) ").FindAllStringSubmatch(string(raw), -1) {
+		documented = append(documented, row[1])
+	}
+	slices.Sort(documented)
+	if !slices.Equal(documented, want) {
+		t.Errorf("docs/reference/metrics.md\n has %q\nwant %q", documented, want)
+	}
+	for stage, reasons := range FailureReasons {
+		if row := "| `" + stage + "` | `" + strings.Join(reasons, "`, `") + "` |"; !strings.Contains(string(raw), row) {
+			t.Errorf("docs/reference/metrics.md lacks the row %s", row)
+		}
+	}
+	if list := "`" + strings.Join(MissingReasons, "`, `") + "`"; !strings.Contains(string(raw), list) {
+		t.Errorf("docs/reference/metrics.md lacks the reasons %s", list)
 	}
 	if len(want) != 32 {
 		t.Errorf("the design lists 32 metrics, not %d", len(want))
