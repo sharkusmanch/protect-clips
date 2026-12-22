@@ -2,6 +2,8 @@ package mp4
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -62,6 +64,9 @@ func badFiles() map[string][]byte {
 	good := mp4test.Build(length, 1920, 1080, 1000)
 	moovFirst := mp4test.BuildWith(mp4test.Options{Duration: length, Width: 1920, Height: 1080, MdatBytes: 1000, MoovFirst: true})
 	ftyp := mp4test.Box("ftyp", []byte("mp42"))
+	inMoov := func(parts ...[]byte) []byte {
+		return append(append([]byte{}, ftyp...), mp4test.Box("moov", parts...)...)
+	}
 	return map[string][]byte{
 		"empty":                            {},
 		"cut in the footage":               good[:500],
@@ -76,6 +81,13 @@ func badFiles() map[string][]byte {
 		"large size too small":             append(append([]byte{}, ftyp...), 0, 0, 0, 1, 'm', 'o', 'o', 'v', 0, 0, 0, 0, 0, 0, 0, 3),
 		"huge large size":                  append(append([]byte{}, ftyp...), 0, 0, 0, 1, 'm', 'o', 'o', 'v', 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff),
 		"trailing junk":                    append(append([]byte{}, good...), 1, 2, 3),
+		"cut off large size":               append(append([]byte{}, ftyp...), 0, 0, 0, 1, 'm', 'o', 'o', 'v', 0, 0),
+		"junk in moov":                     inMoov([]byte{1, 2, 3}),
+		"junk in a track":                  inMoov(mp4test.Box("trak", []byte{1, 2, 3})),
+		"short track header":               inMoov(mp4test.Box("mvhd", make([]byte, 12), []byte{0, 0, 0, 1, 0, 0, 0, 5}), mp4test.Box("trak", mp4test.Box("tkhd", make([]byte, 7)))),
+		"short movie header":               inMoov(mp4test.Box("mvhd", make([]byte, 19))),
+		"short 64-bit movie header":        inMoov(mp4test.Box("mvhd", []byte{1}, make([]byte, 30))),
+		"longer than a day":                mp4test.BuildWith(mp4test.Options{Duration: 25 * time.Hour, Width: 1920, Height: 1080, Timescale: 1000}),
 		"html":                             []byte("<!DOCTYPE html><html><body>502 Bad Gateway</body></html>"),
 	}
 }
@@ -87,6 +99,17 @@ func TestProbeErrors(t *testing.T) {
 				t.Errorf("Probe() = %+v, want an error", got)
 			}
 		})
+	}
+}
+
+// The headers are read into memory, so their size must have a limit.
+func TestProbeHugeHeaders(t *testing.T) {
+	file := make([]byte, 65<<20)
+	binary.BigEndian.PutUint32(file, uint32(len(file)))
+	copy(file[4:], "moov")
+	r := &countingReader{ReadSeeker: bytes.NewReader(file)}
+	if _, err := Probe(r); err == nil || r.n > 100 {
+		t.Errorf("err = %v after reading %d bytes, want an error at once", err, r.n)
 	}
 }
 
@@ -102,4 +125,61 @@ func FuzzProbe(f *testing.F) {
 			t.Errorf("no error, but %+v", info)
 		}
 	})
+}
+
+// failingReader fails its nth call, as a broken disk would.
+type failingReader struct {
+	io.ReadSeeker
+	left int
+}
+
+var errDisk = errors.New("disk error")
+
+func (f *failingReader) next() error {
+	if f.left--; f.left < 0 {
+		return errDisk
+	}
+	return nil
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if err := f.next(); err != nil {
+		return 0, err
+	}
+	return f.ReadSeeker.Read(p)
+}
+
+func (f *failingReader) Seek(offset int64, whence int) (int64, error) {
+	if err := f.next(); err != nil {
+		return 0, err
+	}
+	return f.ReadSeeker.Seek(offset, whence)
+}
+
+func TestProbeReadErrors(t *testing.T) {
+	file := mp4test.Build(length, 1920, 1080, 1000)
+	failed := 0
+	for n := 0; ; n++ {
+		_, err := Probe(&failingReader{bytes.NewReader(file), n})
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errDisk) {
+			t.Errorf("call %d: err = %v, want the disk error", n, err)
+		}
+		failed++
+	}
+	if failed < 9 { // one seek for the size, a seek and a read per box, and again for moov
+		t.Errorf("only %d calls failed", failed)
+	}
+}
+
+// A last box of size 0 runs to the end of the file, and boxes we don't know are skipped.
+func TestProbeOpenEndedAndUnknownBoxes(t *testing.T) {
+	moov := mp4test.Box("moov",
+		mp4test.Box("udta", []byte("anything")),
+		mp4test.Box("mvhd", make([]byte, 12), []byte{0, 0, 0x03, 0xe8}, []byte{0, 0, 0x3e, 0x2d}, make([]byte, 80)),
+		mp4test.Box("trak", mp4test.Box("mdia", []byte("anything")),
+			mp4test.Box("tkhd", make([]byte, 76), []byte{0x07, 0x80, 0, 0}, []byte{0x04, 0x38, 0, 0})))
+	checkGood(t, append(moov, 0, 0, 0, 0, 'm', 'd', 'a', 't', 1, 2, 3))
 }

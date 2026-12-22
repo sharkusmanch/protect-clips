@@ -116,6 +116,7 @@ func TestParseRejects(t *testing.T) {
 		"x/" + good,
 		strings.Replace(good, "/2025-12-21/", "/2025-12-22/", 1), // folder and name disagree
 		strings.Replace(good, "T18-04", "T28-04", 1),
+		strings.Replace(good, "Z 15s", "Z 99999999999999999999s", 1),
 	} {
 		if n, err := Parse(p); err == nil {
 			t.Errorf("Parse(%q) = %+v, want an error", p, n)
@@ -124,6 +125,9 @@ func TestParseRejects(t *testing.T) {
 }
 
 func TestKind(t *testing.T) {
+	if got := Kind(event.Event{}); got != "unknown" {
+		t.Errorf("Kind = %q", got)
+	}
 	if got := Kind(event.Event{Type: "motion"}); got != "motion" {
 		t.Errorf("Kind = %q", got)
 	}
