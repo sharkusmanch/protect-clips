@@ -62,6 +62,18 @@ func TestIDLists(t *testing.T) {
 	}
 }
 
+// Protect gives new events such IDs already.
+func TestUUIDCameraID(t *testing.T) {
+	const uuid = "0190a0b0-c0d0-7e00-8f00-000000000001"
+	c, err := Load(env(map[string]string{"CAMERAS": idA + "," + uuid}))
+	if err != nil || !c.Cameras[uuid] || len(c.Cameras) != 2 {
+		t.Errorf("cameras = %v, %v", c.Cameras, err)
+	}
+	if _, err := Load(env(map[string]string{"CAMERAS": uuid[1:]})); err == nil {
+		t.Error("a cut-off ID was accepted")
+	}
+}
+
 func TestLoadRejects(t *testing.T) {
 	for _, tt := range []struct{ name, value string }{
 		{"UFP_ADDRESS", ""}, {"UFP_ADDRESS", "http://192.0.2.1"}, {"UFP_ADDRESS", "bad host"}, {"UFP_ADDRESS", "https://"},

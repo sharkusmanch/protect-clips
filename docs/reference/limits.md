@@ -3,17 +3,23 @@
 | What | Value |
 |---|---|
 | Fast check: events that started in the last 6 hours | every minute |
-| Full check: events of the last 31 days, one day per query | at the start, then every 6 hours |
+| Full check: events of the last 31 days, one day per query | at the start, then every 6 hours; after a failure in 5 minutes, doubling up to 1 hour |
 | Listing of the archive | at the start, then every hour; every minute after a failure |
 | Camera list | every 10 minutes |
 | From an event's end to its first download | at least 10 seconds |
-| Downloads | one at a time, at most 10 a minute, newest event first |
+| Downloads | one at a time, at most 10 a minute, newest event first. After a failure the one that waited longest is next |
 | Longest event | 15 minutes, see [`MAX_EVENT_LENGTH`](settings.md) |
-| Clip shorter than its event | up to 2 seconds are accepted; more is retried for 20 minutes, then saved as `short` |
+| Clip shorter than its event | up to 2 seconds are accepted, but at most half of the event; more is retried for 20 minutes and at least 5 times, then saved as `short` |
 | Pause after a failed attempt | 1 minute, doubling up to 1 hour |
-| Giving up | 29 days after the event, and after at least a day of attempts. Leaves a [`.lost.json`](file-names.md) record |
-| Listing with fewer files than before | not believed if over 5% are gone |
+| Pause between any uploads while the archive refuses them | 1 minute, doubling up to 15 minutes |
+| Event that has not ended | reported as `never_ended` after 1 hour |
+| Giving up | 29 days after the event if it was tried for a day, or 30 days after it if it was tried at all. Leaves a [`.lost.json`](file-names.md) record |
+| Listing with fewer files than before | not believed if more than 20 files and over 5% are gone |
 | Timeouts | query 30 s, download 5 min, listing 2 min, upload 7 min |
+| File name | at most 143 bytes, which also fits after encryption by rclone |
+
+A check fails, and is repeated, when an answer makes no sense: footage without a camera, an event with an
+unusable ID, or not one finished event of the approved cameras in 31 days.
 
 These events are left out on purpose:
 - detections `alrmSpeak` and `alrmBabyCry`, unless something else was detected too;

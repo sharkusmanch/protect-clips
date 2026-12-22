@@ -44,7 +44,7 @@ func TestSavesNewEvent(t *testing.T) {
 	r.want("downloaded_total", value(r.m.Downloaded.WithLabelValues("Yard")), 1)
 	r.want("uploaded_total", value(r.m.Uploaded.WithLabelValues("Yard")), 1)
 	r.want("events_seen_total", value(r.m.EventsSeen.WithLabelValues("Yard", "smartDetectZone")), 1)
-	r.want("missing series with a value", testutil.CollectAndCount(r.m.Missing), 14) // approved and held camera
+	r.want("missing series with a value", testutil.CollectAndCount(r.m.Missing), 16) // approved and held camera
 	r.wantMissing("Yard", "waiting", 0)
 	r.want("downloaded bytes", value(r.m.DownloadedBytes) > 100, true)
 	r.want("uploaded bytes", value(r.m.UploadedBytes), value(r.m.DownloadedBytes))
@@ -113,17 +113,17 @@ func TestGrowingEventCannotDeleteOld(t *testing.T) {
 func TestNothingBeforeFirstListing(t *testing.T) {
 	r := newRig(t)
 	r.add("a", minute, length)
-	r.listErr = errors.New("pCloud is down")
+	r.listErr = errors.New("the archive is down")
 	r.run(10 * minute)
 	r.want("event queries", len(r.queries), 0)
 	r.want("exports", len(r.exports), 0)
-	r.want("pcloud_up", value(r.m.PCloudUp), 0)
+	r.want("archive_up", value(r.m.ArchiveUp), 0)
 	r.want("listing success", value(r.m.LastSuccess.WithLabelValues("listing")), 0)
 	r.want("attempts, one a minute", r.lists, 11)
 	r.listErr = nil
 	r.run(2 * minute)
 	r.want("saved", r.saved(), "a")
-	r.want("pcloud_up", value(r.m.PCloudUp), 1)
+	r.want("archive_up", value(r.m.ArchiveUp), 1)
 }
 
 func TestFolderCannotBeCreated(t *testing.T) {
@@ -131,7 +131,7 @@ func TestFolderCannotBeCreated(t *testing.T) {
 	r.initErr = errors.New("no such remote")
 	r.run(3 * minute)
 	r.want("listings", r.lists, 0)
-	r.want("pcloud_up", value(r.m.PCloudUp), 0)
+	r.want("archive_up", value(r.m.ArchiveUp), 0)
 	r.initErr = nil
 	r.run(3 * hour)
 	r.want("folder created", r.inits, 5) // four failures, then once
@@ -140,7 +140,7 @@ func TestFolderCannotBeCreated(t *testing.T) {
 func (r *rig) fill(n int) {
 	clear(r.files)
 	for i := range n {
-		p := clipname.Name{Camera: "Yard", StartMS: start.Add(-time.Duration(i) * hour).UnixMilli(), Seconds: 15, Kind: "motion", EventID: fmt.Sprint("old", i)}.Path()
+		p := clipname.Name{Camera: "Yard", StartMS: start.Add(-time.Duration(i) * 30 * minute).UnixMilli(), Seconds: 15, Kind: "motion", EventID: fmt.Sprint("old", i)}.Path()
 		r.files[p] = archive.File{Path: p, Size: 10}
 	}
 }
@@ -148,24 +148,26 @@ func (r *rig) fill(n int) {
 func TestListingShrinks(t *testing.T) {
 	r := newRig(t)
 	r.fill(1000)
+	last := start.Add(-999 * 30 * minute).UnixMilli()
+	r.set(event.Event{ID: "old999", CameraID: "yard", Type: "motion", StartMS: last, EndMS: last + 15000})
 	r.run(minute)
 	r.want("files", value(r.m.ArchiveFiles.WithLabelValues("new")), 1000)
 	r.want("bytes", value(r.m.ArchiveBytes.WithLabelValues("new")), 10000)
-	r.want("oldest", value(r.m.ArchiveOldest.WithLabelValues("new")), float64(start.Add(-999*hour).Unix()))
+	r.want("oldest", value(r.m.ArchiveOldest.WithLabelValues("new")), float64(start.Add(-999*30*minute).Unix()))
 	good := value(r.m.LastSuccess.WithLabelValues("listing"))
 
 	// Its clip is gone from the listing, but the listing is not to be believed.
-	r.set(event.Event{ID: "old999", CameraID: "yard", Type: "motion", StartMS: start.Add(-hour).UnixMilli(), EndMS: start.Add(-hour).UnixMilli() + 15000})
 	r.fill(940)
 	r.run(2 * hour)
 	r.want("last good listing", value(r.m.LastSuccess.WithLabelValues("listing")), good)
 	r.want("exports", len(r.exports), 0)
 	r.want("files", value(r.m.ArchiveFiles.WithLabelValues("new")), 1000)
-	r.want("pcloud_up", value(r.m.PCloudUp), 1)
+	r.want("archive_up", value(r.m.ArchiveUp), 1)
 
 	r.fill(951)
 	r.run(2 * minute)
 	r.want("accepted", value(r.m.LastSuccess.WithLabelValues("listing")) > good, true)
+	r.run(6 * hour)
 	r.want("fetched again", r.exported("yard"), 1)
 }
 
@@ -231,6 +233,7 @@ func TestNoExportsWhileProtectIsDown(t *testing.T) {
 
 func TestFullCheckFailsPartWay(t *testing.T) {
 	r := newRig(t)
+	r.add("a", 2*day, length)
 	r.run(minute)
 	first := value(r.m.LastSuccess.WithLabelValues("full"))
 	r.want("queries: 1 fast, 31 full, 1 fast", len(r.queries), 33)
@@ -266,7 +269,7 @@ func TestExcludedCameraNeverExported(t *testing.T) {
 	if s := fmt.Sprintf("%+v", r.w.Status()); strings.Contains(s, "Bedroom") || !strings.Contains(s, "{ID:bed Name: State:excluded}") {
 		t.Errorf("status = %s", s)
 	}
-	if n := testutil.CollectAndCount(r.m.Missing); n != 14 {
+	if n := testutil.CollectAndCount(r.m.Missing); n != 16 {
 		t.Errorf("%d missing series, want none for the excluded camera", n)
 	}
 }
@@ -294,7 +297,7 @@ func TestHeldCamera(t *testing.T) {
 	r.wantMissing("Shed", "camera_held", 1)
 	r.want("age", value(r.m.OldestMissingAge.WithLabelValues("Shed")), 0)
 	r.want("given up", len(r.lost), 0)
-	for state, n := range map[string]int{"approved": 1, "excluded": 1, "held": 1} {
+	for state, n := range map[string]int{"approved": 1, "excluded": 1, "held": 1, "missing": 0} {
 		r.want("cameras "+state, value(r.m.Cameras.WithLabelValues(state)), n)
 	}
 	r.want("status", strings.Contains(fmt.Sprintf("%+v", r.w.Status()), "{ID:new Name:Shed State:held}"), true)
@@ -352,30 +355,46 @@ func TestMissingEventBecomesExcluded(t *testing.T) {
 
 func TestNeverEnded(t *testing.T) {
 	r := newRig(t)
+	r.add("fine", day, length)
 	e := r.add("a", 0, length)
 	e.EndMS = 0
 	r.set(e)
+	future := r.add("b", 0, length) // an end far ahead is no better than none
+	future.EndMS = r.now.Add(1000 * day).UnixMilli()
+	r.set(future)
 	r.run(59 * minute)
-	r.want("open for 59 min", value(r.m.NeverEnded.WithLabelValues("Yard")), 0)
+	r.wantMissing("Yard", "never_ended", 0)
 	r.run(3 * minute)
-	r.want("open for over an hour", value(r.m.NeverEnded.WithLabelValues("Yard")), 1)
-	r.want("seen", testutil.CollectAndCount(r.m.EventsSeen), 0)
-	r.run(12 * hour) // now too old for the fast check
-	r.want("still open", value(r.m.NeverEnded.WithLabelValues("Yard")), 1)
-	r.events = nil
-	r.run(6 * hour)
-	r.want("deleted in Protect", value(r.m.NeverEnded.WithLabelValues("Yard")), 0)
-	r.want("exports", len(r.exports), 0)
+	r.wantMissing("Yard", "never_ended", 2)
+	r.want("seen", testutil.CollectAndCount(r.m.EventsSeen), 1)
+	r.noEvents = true
+	r.run(12 * hour) // says nothing about this event
+	r.noEvents = false
+	r.wantMissing("Yard", "never_ended", 2)
+	r.want("status", r.w.Status().Missing[0].EventID, "a")
+	r.want("age", value(r.m.OldestMissingAge.WithLabelValues("Yard")), 0)
+	r.want("exports", len(r.exports), 1)
+	if err := r.w.Accept(t.Context(), "b", "camera was unplugged"); err != nil {
+		t.Fatal(err)
+	}
+	r.run(day)
+	r.want("saved", r.saved(), "b lost,fine")
+	r.run(30 * day)
+	r.want("given up like any other", r.saved(), "a lost,b lost,fine")
+	r.want("reason", r.lost["a"], "expired: never_ended")
+}
 
-	e.EndMS = e.StartMS + 5000
-	r = newRig(t)
+func TestEndsAfterAll(t *testing.T) {
+	r := newRig(t)
+	e := r.add("a", 0, 5*time.Second)
 	open := e
 	open.EndMS = 0
 	r.set(open)
 	r.run(2 * hour)
+	r.wantMissing("Yard", "never_ended", 1)
 	r.set(e)
 	r.run(2 * minute)
-	r.want("ended after all", value(r.m.NeverEnded.WithLabelValues("Yard")), 0)
+	r.wantMissing("Yard", "never_ended", 0)
 	r.want("saved", r.saved(), "a")
 }
 
@@ -396,6 +415,8 @@ func TestCameraNames(t *testing.T) {
 		r.want("verified "+label, value(r.m.Verified.WithLabelValues(label)), 1)
 	}
 	r.want("approved", value(r.m.Cameras.WithLabelValues("approved")), 2)
+	r.want("missing", value(r.m.Cameras.WithLabelValues("missing")), 1)
+	r.want("status", strings.Contains(fmt.Sprintf("%+v", r.w.Status()), "{ID:gone Name: State:missing}"), true)
 
 	r.footage = func(export) ([]byte, error) { return nil, protect.ErrTruncated }
 	r.add("b", 0, length)
@@ -458,7 +479,7 @@ func TestCleansUp(t *testing.T) {
 func TestHeartBeats(t *testing.T) {
 	r := newRig(t)
 	r.listErr = errors.New("down")
-	r.at[start.Add(hour)] = func() { r.want("livez while pCloud is down", r.get("/livez"), "ok\n") }
+	r.at[start.Add(hour)] = func() { r.want("livez while the archive is down", r.get("/livez"), "ok\n") }
 	r.run(2 * hour)
 	r.listErr, r.eventsErr = nil, errors.New("down")
 	r.at[start.Add(3*hour)] = func() { r.want("livez while Protect is down", r.get("/livez"), "ok\n") }

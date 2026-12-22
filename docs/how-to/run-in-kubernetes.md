@@ -66,7 +66,7 @@ them, see step 3).
 
 4. Have Prometheus scrape `/metrics` on port 8080, and [set up alerts](alert-on-missing-clips.md).
 
-If you restrict egress, allow the console on port 443, DNS, and whatever your remote needs.
+If you restrict egress, allow the console on port 443, DNS, and the hosts of your remote.
 
 To admit only images that this repository's release workflow built, verify the build attestation with the
 subject `https://github.com/sharkusmanch/protect-clips/.github/workflows/release.yml@refs/tags/v*`.

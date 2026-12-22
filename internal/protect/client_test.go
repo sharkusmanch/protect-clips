@@ -268,6 +268,21 @@ func TestLoginBackoff(t *testing.T) {
 			http.Error(w, "slow down", http.StatusTooManyRequests)
 			return true
 		}, 5 * time.Minute},
+		"rate limited until a date": {func(w http.ResponseWriter, _ *http.Request) bool {
+			w.Header().Set("Retry-After", time.Unix(1766340000+300, 0).UTC().Format(http.TimeFormat))
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return true
+		}, 5 * time.Minute},
+		"rate limited until next year": {func(w http.ResponseWriter, _ *http.Request) bool {
+			w.Header().Set("Retry-After", time.Unix(1797876000, 0).UTC().Format(http.TimeFormat))
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return true
+		}, time.Hour},
+		"rate limited for years": {func(w http.ResponseWriter, _ *http.Request) bool {
+			w.Header().Set("Retry-After", "99999999999")
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return true
+		}, time.Hour},
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := newUDM(t, ok(twoCameras))
@@ -306,6 +321,55 @@ func TestLoginBackoffGrows(t *testing.T) {
 	}
 	if u.logins < 20 || u.logins > 32 {
 		t.Errorf("%d logins in 6 hours, want one every 15 min at the end", u.logins)
+	}
+}
+
+// A login that worked ends the matter.
+func TestLoginBackoffStartsAgain(t *testing.T) {
+	session := true
+	u := newUDM(t, func(w http.ResponseWriter, _ *http.Request) {
+		if !session {
+			http.Error(w, "expired", http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, twoCameras)
+	})
+	refuse := func(w http.ResponseWriter, _ *http.Request) bool { http.Error(w, "no", 403); return true }
+	clk := &clock{time.Unix(1766340000, 0)}
+	c := u.client(t, func(c *Config) { c.Now = clk.now })
+	u.login = refuse
+	for range 60 {
+		_, _ = c.Cameras(t.Context())
+		clk.t = clk.t.Add(time.Minute)
+	}
+	u.login = nil
+	clk.t = clk.t.Add(15 * time.Minute)
+	if _, err := c.Cameras(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	session, u.login = false, refuse
+	_, _ = c.Cameras(t.Context())
+	session, u.login = true, nil
+	clk.t = clk.t.Add(time.Minute)
+	if _, err := c.Cameras(t.Context()); err != nil {
+		t.Errorf("a minute after a new failure: %v", err)
+	}
+}
+
+// While the console starts, its web server answers for it. That says nothing about the password, so the
+// pause must not grow: clips would wait long after the console is back.
+func TestLoginBackoffStaysShortWhileTheConsoleStarts(t *testing.T) {
+	u := newUDM(t, ok(twoCameras))
+	u.login = func(w http.ResponseWriter, _ *http.Request) bool { http.Error(w, "starting", 502); return true }
+	clk := &clock{time.Unix(1766340000, 0)}
+	c := u.client(t, func(c *Config) { c.Now = clk.now })
+	for range 8 {
+		_, _ = c.Cameras(t.Context())
+		clk.t = clk.t.Add(time.Minute)
+	}
+	u.login = nil
+	if _, err := c.Cameras(t.Context()); err != nil {
+		t.Errorf("the console is back: %v", err)
 	}
 }
 
@@ -363,14 +427,14 @@ func TestEventsLimitInOneSecond(t *testing.T) {
 
 func TestEventsParses(t *testing.T) {
 	body := `[
-	 {"id":"694838f7021a5f03e400aaaa","type":"smartDetectZone","camera":"cam1","start":1766340263123,"end":1766340278113,"smartDetectTypes":["person","vehicle"]},
-	 {"id":"01a294a0-3a4d-77e0-a607-9a2d661c1818","type":"motion","camera":null,"start":1766340263124,"end":null}]`
+	 {"id":"0123456789abcdef01234567","type":"smartDetectZone","camera":"cam1","start":1766340263123,"end":1766340278113,"smartDetectTypes":["person","vehicle"]},
+	 {"id":"0190a0b0-c0d0-7e00-8f00-000000000001","type":"motion","camera":null,"start":1766340263124,"end":null}]`
 	got, err := newUDM(t, ok(body)).client(t, nil).Events(t.Context(), time.UnixMilli(1), time.UnixMilli(2))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `[{ID:694838f7021a5f03e400aaaa CameraID:cam1 Type:smartDetectZone Detections:[person vehicle] StartMS:1766340263123 EndMS:1766340278113}` +
-		` {ID:01a294a0-3a4d-77e0-a607-9a2d661c1818 CameraID: Type:motion Detections:[] StartMS:1766340263124 EndMS:0}]`
+	want := `[{ID:0123456789abcdef01234567 CameraID:cam1 Type:smartDetectZone Detections:[person vehicle] StartMS:1766340263123 EndMS:1766340278113}` +
+		` {ID:0190a0b0-c0d0-7e00-8f00-000000000001 CameraID: Type:motion Detections:[] StartMS:1766340263124 EndMS:0}]`
 	if s := fmt.Sprintf("%+v", got); s != want {
 		t.Errorf("got  %s\nwant %s", s, want)
 	}
@@ -378,13 +442,10 @@ func TestEventsParses(t *testing.T) {
 
 func TestBadAnswersAreErrors(t *testing.T) {
 	for name, body := range map[string]string{
-		"null":          "null",
-		"html":          "<html>",
-		"object":        `{"error":"starting"}`,
-		"cut off":       `[{"id":"a","type":"motion","start":1`,
-		"no id":         `[{"type":"motion","start":1,"end":2}]`,
-		"no start":      `[{"id":"a","type":"motion","end":2}]`,
-		"id with slash": `[{"id":"../a","type":"motion","start":1,"end":2}]`,
+		"null":    "null",
+		"html":    "<html>",
+		"object":  `{"error":"starting"}`,
+		"cut off": `[{"id":"a","type":"motion","start":1`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newUDM(t, ok(body)).client(t, nil)
@@ -400,6 +461,23 @@ func TestBadAnswersAreErrors(t *testing.T) {
 	}
 	if got, err := c.Cameras(t.Context()); err == nil {
 		t.Errorf("Cameras() = %v, want an error", got)
+	}
+}
+
+// One event we cannot use must be reported, but not hide the others.
+func TestOddEvents(t *testing.T) {
+	for name, odd := range map[string]string{
+		"no id":         `{"type":"motion","start":1,"end":2}`,
+		"no start":      `{"id":"a","type":"motion","end":2}`,
+		"id with slash": `{"id":"../a","type":"motion","start":1,"end":2}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newUDM(t, ok(`[`+odd+`,{"id":"good","type":"motion","start":1,"end":2}]`)).client(t, nil)
+			got, err := c.Events(t.Context(), time.UnixMilli(1), time.UnixMilli(2))
+			if !errors.Is(err, ErrOddEvent) || len(got) != 1 || got[0].ID != "good" {
+				t.Errorf("Events() = %v, %v, want the good event and ErrOddEvent", got, err)
+			}
+		})
 	}
 }
 

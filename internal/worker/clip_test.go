@@ -128,7 +128,7 @@ func TestFailureReasons(t *testing.T) {
 			r.want("saved", len(r.files), 0)
 			r.want("uploaded_total", value(r.m.Uploaded.WithLabelValues("Yard")) == 1, tt.stage == "verify")
 			r.want("verified_total", value(r.m.Verified.WithLabelValues("Yard")), 0)
-			r.want("pcloud_up", value(r.m.PCloudUp) == 1, tt.put == nil)
+			r.want("archive_up", value(r.m.ArchiveUp) == 1, tt.put == nil)
 			r.want("protect_up", value(r.m.ProtectUp) == 1, tt.export == nil)
 		})
 	}
@@ -145,8 +145,8 @@ func TestDiskFull(t *testing.T) {
 	r.want("exports", len(r.exports), 0)
 }
 
-// pCloud being down must not make us download the same clips from Protect over and over.
-func TestPCloudDown(t *testing.T) {
+// The archive being down must not make us download the same clips from Protect over and over.
+func TestArchiveDown(t *testing.T) {
 	r := newRig(t)
 	for i := range 30 {
 		r.add(fmt.Sprint("e", i), minute+time.Duration(i)*time.Second, length)
@@ -155,7 +155,7 @@ func TestPCloudDown(t *testing.T) {
 	r.listErr = nil
 	r.at[start.Add(time.Second)] = func() { r.listErr = errors.New("down") }
 	r.run(2 * hour)
-	r.want("exports while pCloud is down", len(r.exports), 1)
+	r.want("exports while the archive is down", len(r.exports), 1)
 	r.listErr, r.putErr = nil, nil
 	r.run(5 * minute)
 	r.want("saved", len(r.files), 30)
@@ -267,7 +267,7 @@ func TestOldEventIsTriedFirst(t *testing.T) {
 	r.run(23 * hour)
 	r.want("given up", len(r.lost), 0)
 	r.want("exports", len(r.exports) > 10, true)
-	r.lostErr = errors.New("pCloud is down")
+	r.lostErr = errors.New("the archive is down")
 	r.run(8 * hour)
 	r.want("missing while it cannot be recorded", len(r.w.Status().Missing), 1)
 	r.lostErr = nil
@@ -289,7 +289,7 @@ func TestAccept(t *testing.T) {
 	if err := r.w.Accept(t.Context(), "held", "x"); err == nil {
 		t.Error("accepted an event of a held camera")
 	}
-	r.lostErr = errors.New("pCloud is down")
+	r.lostErr = errors.New("the archive is down")
 	if err := r.w.Accept(t.Context(), "a", "x"); err == nil {
 		t.Error("accepted without a record")
 	}
@@ -317,7 +317,7 @@ func TestGrownEventReplacesLostRecord(t *testing.T) {
 	}
 	e.EndMS += 10_000
 	r.set(e)
-	r.footage = nil
+	r.footage = func(export) ([]byte, error) { return mp4test.Build(26*time.Second, 640, 360, 100), nil } // even a poor one
 	r.run(2 * minute)
 	r.want("saved", r.saved(), "a")
 	r.want("lost", value(r.m.Lost.WithLabelValues("Yard")), 0)
@@ -405,7 +405,7 @@ func TestStoppedDuringAnUpload(t *testing.T) {
 	}
 	r.run(minute)
 	r.want("counted as a failure", value(r.m.Failures.WithLabelValues("Yard", "upload", "rclone")), 0)
-	r.want("pcloud_up", value(r.m.PCloudUp), 1)
+	r.want("archive_up", value(r.m.ArchiveUp), 1)
 }
 
 // New times are a new clip: it is tried at once, and the wait for missing footage starts again.

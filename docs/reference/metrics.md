@@ -10,7 +10,7 @@ current state. `camera` is the camera's folder name in the archive. Excluded cam
 | `last_success_timestamp_seconds` | gauge | `check` | When each check last succeeded, 0 if not since the start. `fast`, `full` or `listing` |
 | `check_duration_seconds` | gauge | `check` | How long its last run took |
 | `protect_up` | gauge | | 1 if the last call to Protect worked |
-| `pcloud_up` | gauge | | 1 if the last call to the archive worked, whatever the remote |
+| `archive_up` | gauge | | 1 if the last call to the archive's remote worked |
 | `protect_requests_total` | counter | `endpoint`, `code` | Requests to Protect. Code 0 means no answer |
 | `certificate_match` | gauge | | 0 after Protect presented another certificate |
 | `certificate_expiry_timestamp_seconds` | gauge | | When the pinned certificate expires |
@@ -19,18 +19,18 @@ current state. `camera` is the camera's folder name in the archive. Excluded cam
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `missing` | gauge | `camera`, `reason` | Finished events without a verified clip |
-| `oldest_missing_age_seconds` | gauge | `camera` | Age of the oldest one, not counting `too_long` and `camera_held`. From the event's end or from when it was first seen, whichever is later |
+| `missing` | gauge | `camera`, `reason` | Events without a verified clip |
+| `oldest_missing_age_seconds` | gauge | `camera` | Age of the oldest one, not counting `too_long`, `never_ended` and `camera_held`. From the event's end or from when it was first seen, whichever is later |
 | `lost` | gauge | `camera` | Events recorded in the archive as impossible to save |
 
-Reasons: `waiting`, `download`, `short`, `upload`, `verify`, `too_long`, `camera_held`.
+Reasons: `waiting`, `download`, `short`, `upload`, `verify`, `too_long`, `never_ended`, `camera_held`.
 
 ## What happened to each event?
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `events_seen_total` | counter | `camera`, `type` | Wanted events that ended |
-| `events_excluded_total` | counter | `reason` | Events left out on purpose: `camera`, `event_type` or `detection_type` |
+| `events_excluded_total` | counter | `reason` | Events left out on purpose: `camera`, `event_type` or `detection_type`. Also `no_camera`: footage that names no camera, which fails the check |
 | `downloaded_total` | counter | `camera` | Clips downloaded |
 | `uploaded_total` | counter | `camera` | Clips uploaded |
 | `verified_total` | counter | `camera` | Clips that passed every check |
@@ -60,13 +60,12 @@ Reasons: `waiting`, `download`, `short`, `upload`, `verify`, `too_long`, `camera
 | `short_total` | counter | `camera` | Clips saved although shorter than their event |
 | `lowres_total` | counter | `camera` | Clips saved below the camera's resolution |
 | `unknown_type_total` | counter | `type` | Events of a type this version does not know. They are saved |
-| `never_ended` | gauge | `camera` | Events open for more than an hour |
 
 ## Cameras and archive
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `cameras` | gauge | `state` | Cameras Protect lists: `approved`, `excluded`, `held` |
+| `cameras` | gauge | `state` | Cameras Protect lists: `approved`, `excluded`, `held`. Also `missing`: approved, but not listed |
 | `last_event_timestamp_seconds` | gauge | `camera` | End of the newest wanted event |
 | `last_verified_timestamp_seconds` | gauge | `camera` | End of the newest event with a verified clip |
 | `archive_files` | gauge | `folder` | Files in the archive. `folder` is `new` |

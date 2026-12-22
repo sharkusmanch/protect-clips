@@ -20,17 +20,21 @@ A crash at any point leaves either no file or one in `incoming/`, never a half c
 also why there is nothing to restore after losing the pod: the archive is the state.
 
 The name carries the event's length because Protect sometimes extends an event later. When the event is longer
-than the name says, the clip is fetched again, and the old one is deleted after the new one is in place.
+than the name says, the clip is fetched again, and the old one is deleted after the new one is in place. If the new
+one is `short` or `lowres`, both stay.
 
 ## When an answer is not believed
 
-The dangerous failure is not an error but a wrong "nothing". Three rules follow from that:
+The dangerous failure is not an error but a wrong "nothing". Some rules follow from that:
 
 - An empty or failed event list never removes a clip from the missing ones. Only an answer about that very event
   does.
 - When Protect cuts a list off at its limit, the period is split and asked again. A cut-off list is never used.
 - A listing of the archive that lost over 5% of its files is thrown away. Otherwise one bad answer would have the
-  service fetch everything again. The other side of this: after deleting files on purpose, restart the service.
+  service fetch everything again. The other side of this: after deleting many files on purpose, restart the
+  service.
+- When Protect lists not one finished event in 31 days, or footage without a camera, the check fails. It is far
+  more likely that an update changed the API, or that the account lost its rights, than that nothing happened.
 
 Nothing is fetched before the first good listing, because until then everything would look missing.
 

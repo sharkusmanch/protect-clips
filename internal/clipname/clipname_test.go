@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	longID  = "01a294a0-3a4d-77e0-a607-9a2d661c1818"
-	shortID = "694838f7021a5f03e400aaaa"
+	longID  = "0190a0b0-c0d0-7e00-8f00-000000000001"
+	shortID = "0123456789abcdef01234567"
 )
 
 func example() Name {
@@ -134,10 +134,34 @@ func TestKind(t *testing.T) {
 	if got := Kind(event.Event{Type: "smartDetectZone", Detections: []string{"person", "vehicle"}}); got != "smartDetectZone (person vehicle)" {
 		t.Errorf("Kind = %q", got)
 	}
+	if got := Kind(event.Event{Type: "smartDetectZone", Detections: strings.Fields("person vehicle animal package face")}); got != "smartDetectZone (person vehicle animal more)" {
+		t.Errorf("Kind = %q", got)
+	}
 	// Types come from the UDM: one we have never seen must not break the name format.
 	n := example()
 	n.Kind = Kind(event.Event{Type: "odd/type [x] short", Detections: []string{"a/b"}})
 	if got, err := Parse(n.Path()); err != nil || got.EventID != longID || got.Short {
 		t.Errorf("Parse(%q) = %+v, %v", n.Path(), got, err)
+	}
+}
+
+// rclone's crypt remote takes names of up to 143 bytes where a file name may have 255.
+func TestNamesStayShort(t *testing.T) {
+	long := strings.Repeat("x", 60)
+	for _, e := range []event.Event{
+		{Type: "smartDetectZone", Detections: strings.Fields("person vehicle animal package licensePlate face alrmSmoke")},
+		{Type: "smartDetectZone", Detections: []string{long}},
+		{Type: long, Detections: []string{"person"}},
+		{Type: long + long},
+	} {
+		n := example()
+		n.Kind, n.Seconds, n.Short, n.LowRes, n.Lost = Kind(e), 86400, true, true, true
+		p := n.Path()
+		if name := p[strings.LastIndex(p, "/")+1:]; len(name) > 143 {
+			t.Errorf("%d bytes: %s", len(name), name)
+		}
+		if got, err := Parse(p); err != nil || got.EventID != longID || got.Kind != n.Kind {
+			t.Errorf("Parse(%q) = %+v, %v", p, got, err)
+		}
 	}
 }

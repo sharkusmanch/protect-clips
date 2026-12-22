@@ -13,5 +13,5 @@ For a camera you add, the first full check after the start also fetches what Pro
 31 days.
 
 To stop saving a camera, move its ID from `CAMERAS` to `IGNORE_CAMERAS`. Clips that are already in the archive
-stay there; delete them with rclone if you want them gone, and restart the service afterwards, because it does
+stay there; delete them with rclone if you want them gone, and restart the service afterwards, because it may
 not believe a [suddenly smaller archive](../explanation/how-it-knows-what-is-missing.md#when-an-answer-is-not-believed).

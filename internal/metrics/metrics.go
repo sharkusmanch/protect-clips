@@ -22,11 +22,12 @@ const (
 	Upload     = "upload"
 	Verify     = "verify"
 	TooLong    = "too_long"
+	NeverEnded = "never_ended"
 	CameraHeld = "camera_held"
 )
 
 // MissingReasons are all values of the reason label of Missing.
-var MissingReasons = []string{Waiting, Download, Short, Upload, Verify, TooLong, CameraHeld}
+var MissingReasons = []string{Waiting, Download, Short, Upload, Verify, TooLong, NeverEnded, CameraHeld}
 
 // FailureReasons are the values of the reason label of Failures, by stage.
 var FailureReasons = map[string][]string{
@@ -50,7 +51,7 @@ type Metrics struct {
 	LastSuccess       *prometheus.GaugeVec // check
 	CheckDuration     *prometheus.GaugeVec // check
 	ProtectUp         prometheus.Gauge
-	PCloudUp          prometheus.Gauge
+	ArchiveUp         prometheus.Gauge
 	ProtectRequests   *prometheus.CounterVec // endpoint, code
 	CertificateMatch  prometheus.Gauge
 	CertificateExpiry prometheus.Gauge
@@ -79,7 +80,6 @@ type Metrics struct {
 	Short       *prometheus.CounterVec // camera
 	LowRes      *prometheus.CounterVec // camera
 	UnknownType *prometheus.CounterVec // type
-	NeverEnded  *prometheus.GaugeVec   // camera
 
 	// Cameras and archive
 	Cameras       *prometheus.GaugeVec   // state
@@ -120,23 +120,23 @@ func New() *Metrics {
 		LastSuccess:       gauges("last_success_timestamp_seconds", "When each check last succeeded, 0 if not since the start.", "check"),
 		CheckDuration:     gauges("check_duration_seconds", "How long the last run of each check took.", "check"),
 		ProtectUp:         gauge("protect_up", "Whether the last call to Protect worked."),
-		PCloudUp:          gauge("pcloud_up", "Whether the last call to pCloud worked."),
+		ArchiveUp:         gauge("archive_up", "Whether the last call to the archive's remote worked."),
 		ProtectRequests:   counters("protect_requests_total", "Requests to Protect by HTTP status; code 0 means no answer.", "endpoint", "code"),
 		CertificateMatch:  gauge("certificate_match", "0 when Protect presented a certificate other than the pinned one."),
 		CertificateExpiry: gauge("certificate_expiry_timestamp_seconds", "When Protect's certificate expires."),
 
-		Missing:          gauges("missing", "Finished events without a verified clip.", "camera", "reason"),
-		OldestMissingAge: gauges("oldest_missing_age_seconds", "Age of the oldest missing clip, without too_long and camera_held.", "camera"),
+		Missing:          gauges("missing", "Events without a verified clip.", "camera", "reason"),
+		OldestMissingAge: gauges("oldest_missing_age_seconds", "Age of the oldest missing clip, without too_long, never_ended and camera_held.", "camera"),
 		Lost:             gauges("lost", "Events recorded in the archive as impossible to save.", "camera"),
 
 		EventsSeen:      counters("events_seen_total", "Wanted events that ended.", "camera", "type"),
 		EventsExcluded:  counters("events_excluded_total", "Events left out on purpose.", "reason"),
 		Downloaded:      counters("downloaded_total", "Clips downloaded from Protect.", "camera"),
-		Uploaded:        counters("uploaded_total", "Clips uploaded to pCloud.", "camera"),
+		Uploaded:        counters("uploaded_total", "Clips uploaded to the archive.", "camera"),
 		Verified:        counters("verified_total", "Clips that passed every check.", "camera"),
 		Failures:        counters("failures_total", "Failed attempts to save a clip.", "camera", "stage", "reason"),
 		DownloadedBytes: counter("downloaded_bytes_total", "Bytes downloaded from Protect."),
-		UploadedBytes:   counter("uploaded_bytes_total", "Bytes uploaded to pCloud."),
+		UploadedBytes:   counter("uploaded_bytes_total", "Bytes uploaded to the archive."),
 
 		EventToVerified: f.NewHistogramVec(seconds("event_to_verified_seconds",
 			"Time from the end of an event to its verified clip.", 30, 60, 120, 300, 600, 1800, 3600, 14400, 86400), []string{"lane"}),
@@ -146,9 +146,8 @@ func New() *Metrics {
 		Short:       counters("short_total", "Clips saved although shorter than their event.", "camera"),
 		LowRes:      counters("lowres_total", "Clips saved in a lower resolution than the camera's.", "camera"),
 		UnknownType: counters("unknown_type_total", "Events of a type this version does not know.", "type"),
-		NeverEnded:  gauges("never_ended", "Events open for more than an hour.", "camera"),
 
-		Cameras:       gauges("cameras", "Cameras Protect lists, by state.", "state"),
+		Cameras:       gauges("cameras", "Cameras by state; missing ones are approved, but Protect does not list them.", "state"),
 		LastEvent:     gauges("last_event_timestamp_seconds", "End of the newest wanted event.", "camera"),
 		LastVerified:  gauges("last_verified_timestamp_seconds", "End of the newest event with a verified clip.", "camera"),
 		ArchiveFiles:  gauges("archive_files", "Files in the archive.", "folder"),
@@ -160,7 +159,7 @@ func New() *Metrics {
 	for _, check := range []string{"fast", "full", "listing"} {
 		m.LastSuccess.WithLabelValues(check)
 	}
-	for _, reason := range []string{"camera", "event_type", "detection_type"} {
+	for _, reason := range []string{"camera", "event_type", "detection_type", "no_camera"} {
 		m.EventsExcluded.WithLabelValues(reason)
 	}
 	for _, lane := range []string{Live, Backfill} {
@@ -180,7 +179,7 @@ func (m *Metrics) AddCamera(camera string) {
 			m.Failures.WithLabelValues(camera, stage, reason)
 		}
 	}
-	for _, g := range []*prometheus.GaugeVec{m.OldestMissingAge, m.Lost, m.NeverEnded} {
+	for _, g := range []*prometheus.GaugeVec{m.OldestMissingAge, m.Lost} {
 		g.WithLabelValues(camera)
 	}
 	for _, c := range []*prometheus.CounterVec{m.Downloaded, m.Uploaded, m.Verified, m.Short, m.LowRes} {

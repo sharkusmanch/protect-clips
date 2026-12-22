@@ -32,7 +32,8 @@ Exit codes: 0 for success, 1 for a failure, 2 for wrong arguments.
 }
 ```
 
-Clips are sorted by start. `state` is `approved`, `held` or `excluded`; an excluded camera has no name.
+Clips are sorted by start. `state` is `approved`, `held`, `excluded` or `missing`; an
+excluded camera has no name. `missing` means approved, but not listed by Protect.
 
 ## Port 8081, loopback only
 

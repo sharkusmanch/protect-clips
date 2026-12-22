@@ -17,30 +17,41 @@ import (
 )
 
 const (
-	slack     = 2 * time.Second  // a clip may be this much shorter than its event
-	shortWait = 20 * time.Minute // how long to wait for the rest of the footage
-	maxPause  = time.Hour        // between attempts
+	slack          = 2 * time.Second  // a clip may be this much shorter than its event, but not than half of it
+	shortWait      = 20 * time.Minute // how long to wait for the rest of the footage
+	shortTries     = 5                // and how often to look, as Protect may be away in the meantime
+	maxPause       = time.Hour        // between attempts
+	maxUploadPause = 15 * time.Minute // between any uploads, while the archive refuses them
 )
 
-// newestDue returns the newest clip that may be tried now, or nil.
-func (w *Worker) newestDue() *clip {
+// next returns the clip to try now, or nil. That is the newest one. After a failure it is the one that has
+// waited longest for its turn instead, so that a few bad clips cannot hold up all the others.
+func (w *Worker) next() *clip {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var best *clip
 	for _, c := range w.missing {
-		if c.skipped() || !w.due(c.nextTry) {
-			continue
-		}
-		if best == nil || c.event.StartMS > best.event.StartMS || c.event.StartMS == best.event.StartMS && c.event.ID > best.event.ID {
+		if !c.skipped() && w.due(c.nextTry) && (best == nil || w.before(c, best)) {
 			best = c
 		}
 	}
 	return best
 }
 
+func (w *Worker) before(a, b *clip) bool {
+	if w.failed && !a.nextTry.Equal(b.nextTry) {
+		return a.nextTry.Before(b.nextTry)
+	}
+	if a.event.StartMS != b.event.StartMS {
+		return a.event.StartMS > b.event.StartMS
+	}
+	return a.event.ID > b.event.ID
+}
+
 // save tries once to download, check and upload a clip.
 func (w *Worker) save(ctx context.Context, c *clip) {
 	w.nextExport = w.opt.Now().Add(w.opt.ExportEvery)
+	w.failed = false
 	w.mu.Lock()
 	e, name := c.event, w.nameOf(c.event)
 	w.mu.Unlock()
@@ -70,13 +81,13 @@ func (w *Worker) save(ctx context.Context, c *clip) {
 		w.fail(ctx, c, metrics.Download, unreadable{err})
 		return
 	}
-	if want := time.Duration(e.EndMS-e.StartMS) * time.Millisecond; info.Duration < want-slack {
+	if want := time.Duration(e.EndMS-e.StartMS) * time.Millisecond; info.Duration < want-min(slack, want/2) {
 		// The camera may still be sending the rest. Protect only ever adds footage to a time range, so
 		// the last download is also the longest.
 		if c.shortSince.IsZero() {
 			c.shortSince = w.opt.Now()
 		}
-		if w.opt.Now().Before(c.shortSince.Add(shortWait)) {
+		if c.shorts++; c.shorts < shortTries || w.opt.Now().Before(c.shortSince.Add(shortWait)) {
 			w.fail(ctx, c, metrics.Short, fmt.Errorf("%v of footage for an event of %v", info.Duration, want))
 			return
 		}
@@ -100,7 +111,7 @@ func (w *Worker) save(ctx context.Context, c *clip) {
 	if ctx.Err() != nil {
 		return
 	}
-	if w.pcloud(err) != nil {
+	if w.remote(err) != nil {
 		stage := metrics.Upload
 		var se archive.StageError
 		if errors.As(err, &se) && se.Stage == metrics.Verify {
@@ -108,11 +119,15 @@ func (w *Worker) save(ctx context.Context, c *clip) {
 			w.m.Uploaded.WithLabelValues(name.Camera).Inc()
 			w.m.UploadedBytes.Add(float64(size))
 		}
-		// Look again before the next clip: is pCloud there, and did this one arrive after all?
+		// Look again before the next clip: is the archive there, and did this one arrive after all?
 		w.nextList = w.opt.Now()
+		// A full remote still lists its files, so downloading on would be for nothing.
+		w.nextExport = w.opt.Now().Add(backoff(time.Minute, w.uploadFails, maxUploadPause))
+		w.uploadFails++
 		w.fail(ctx, c, stage, err)
 		return
 	}
+	w.uploadFails = 0
 	w.m.UploadDuration.Observe(w.opt.Now().Sub(begin).Seconds())
 	w.m.Uploaded.WithLabelValues(name.Camera).Inc()
 	w.m.UploadedBytes.Add(float64(size))
@@ -144,22 +159,25 @@ func (w *Worker) verified(ctx context.Context, c *clip, n clipname.Name, size in
 		"seconds_after_end", int(now.Sub(end).Seconds()))
 
 	w.mu.Lock()
-	replaced := w.saved[n.EventID].files
-	delete(replaced, path)
-	delete(w.saved, n.EventID)
-	w.addFile(n, path, size)
+	w.addFile(path, file{n, size})
 	delete(w.missing, n.EventID)
+	var replaced []string
+	for p, f := range w.saved[n.EventID] {
+		// The clip of a longer event can be the worse one, when it was made much later. Then both stay.
+		if p != path && (f.Lost || !n.Short && !n.LowRes) {
+			replaced = append(replaced, p)
+		}
+	}
 	w.mu.Unlock()
-	for old, oldSize := range replaced {
+	for _, old := range replaced {
 		err := w.store.Delete(ctx, old)
 		w.beat()
 		if err != nil {
-			w.log.Warn("could not remove the shorter version", "event_id", n.EventID, "camera", n.Camera, "path", old, "error", err)
+			w.log.Warn("could not remove the version it replaces", "event_id", n.EventID, "camera", n.Camera, "path", old, "error", err)
 			continue
 		}
 		w.mu.Lock()
-		w.files--
-		w.bytes -= oldSize
+		w.dropFile(n.EventID, old)
 		w.mu.Unlock()
 	}
 }
@@ -172,6 +190,7 @@ func (w *Worker) fail(ctx context.Context, c *clip, stage string, err error) {
 	if ctx.Err() != nil {
 		return // we are stopping
 	}
+	w.failed = true
 	reason := failureReason(stage, err)
 	if stage == metrics.Download && reason != "disk" && reason != "unreadable" {
 		_ = w.protect(err)
@@ -179,11 +198,13 @@ func (w *Worker) fail(ctx context.Context, c *clip, stage string, err error) {
 	now := w.opt.Now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	pause := min(time.Minute<<min(c.attempts, 10), maxPause)
+	c.reason, c.lastError, c.nextTry = stage, err.Error(), now.Add(backoff(time.Minute, c.attempts, maxPause))
 	c.attempts++
-	c.reason, c.lastError, c.nextTry = stage, err.Error(), now.Add(pause)
-	if deadline := c.shortSince.Add(shortWait); stage == metrics.Short && c.nextTry.After(deadline) {
-		c.nextTry = deadline
+	if stage == metrics.Short {
+		c.nextTry = now.Add(backoff(time.Minute, c.shorts-1, maxPause))
+		if deadline := c.shortSince.Add(shortWait); now.Before(deadline) && c.nextTry.After(deadline) {
+			c.nextTry = deadline
+		}
 	}
 	name := w.name(c.event.CameraID)
 	w.m.Failures.WithLabelValues(name, stage, reason).Inc()
@@ -224,14 +245,22 @@ func failureReason(stage string, err error) string {
 // of the window unseen.
 func (w *Worker) expire(ctx context.Context) {
 	now := w.opt.Now()
+	lastDay := time.Duration(w.opt.FullDays-1) * 24 * time.Hour // after a restart we could not see it any more
 	reasons := map[string]string{}
 	w.mu.Lock()
 	for id, c := range w.missing {
-		if c.reason != metrics.CameraHeld && now.Sub(time.UnixMilli(c.event.EndMS)) > footageAge && now.Sub(c.firstSeen) >= expireAfter {
-			reasons[id] = "expired: " + c.reason
-			if c.lastError != "" {
-				reasons[id] += ": " + c.lastError
-			}
+		age := now.Sub(time.UnixMilli(c.event.StartMS))
+		switch {
+		case c.reason == metrics.CameraHeld, age <= footageAge:
+			continue
+		case !c.skipped() && c.attempts == 0:
+			continue // it has not had its turn
+		case now.Sub(c.firstSeen) < expireAfter && age <= lastDay:
+			continue
+		}
+		reasons[id] = "expired: " + c.reason
+		if c.lastError != "" {
+			reasons[id] += ": " + c.lastError
 		}
 	}
 	w.mu.Unlock()
@@ -269,7 +298,7 @@ func (w *Worker) giveUp(ctx context.Context, id, reason string) error {
 	w.log.Warn("gave up on a clip", "event_id", id, "camera", n.Camera, "reason", reason)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.addFile(n, n.Path(), 0)
+	w.addFile(n.Path(), file{n, 0})
 	delete(w.missing, id)
 	w.publishLocked()
 	return nil

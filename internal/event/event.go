@@ -1,6 +1,8 @@
 // Package event holds a Protect event and the rules for which ones we back up.
 package event
 
+import "slices"
+
 // Event is one Protect event. Times are the epoch milliseconds Protect sent and are never converted:
 // they go unchanged into the export request.
 type Event struct {
@@ -28,6 +30,7 @@ const (
 	ExcludedCamera    Decision = "camera"
 	ExcludedType      Decision = "event_type"
 	ExcludedDetection Decision = "detection_type"
+	NoCamera          Decision = "no_camera" // footage that names no camera: Protect's API has changed
 )
 
 // Defaults. Everything here is subtractive: a type nobody listed is backed up, so a new Protect
@@ -39,10 +42,9 @@ var (
 		"deviceDisconnected", "applicationUpdate", "applicationUpdatable", "off",
 	}
 	DefaultExcludedDetections = []string{"alrmSpeak", "alrmBabyCry"}
-	DefaultKnownTypes         = append([]string{
-		"motion", "ring", "smartDetectZone", "smartDetectLine", "smartAudioDetect",
-		"fingerprintIdentified", "nfcCardScanned",
-	}, DefaultExcludedTypes...)
+	DefaultKnownTypes         = append(append([]string{"fingerprintIdentified", "nfcCardScanned"}, footageTypes...), DefaultExcludedTypes...)
+
+	footageTypes = []string{"motion", "ring", "smartDetectZone", "smartDetectLine", "smartAudioDetect"}
 )
 
 // Policy is the set of rules. Cameras are matched by ID.
@@ -54,6 +56,8 @@ type Policy struct {
 // Decide applies the rules. An ignored camera always loses, whatever else is configured.
 func (p Policy) Decide(e Event) Decision {
 	switch {
+	case e.CameraID == "" && slices.Contains(footageTypes, e.Type):
+		return NoCamera
 	case e.CameraID == "":
 		return ExcludedType
 	case p.Ignored[e.CameraID]:

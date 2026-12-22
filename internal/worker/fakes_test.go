@@ -53,7 +53,8 @@ type rig struct {
 	camerasErr error
 	events     []event.Event
 	eventsErr  error
-	noEvents   bool // answers with an empty list
+	noEvents   bool                           // answers with an empty list
+	dayErr     func(from, to time.Time) error // comes with the events, as protect.ErrOddEvent does
 	queries    [][2]time.Time
 	exports    []export
 	footage    func(export) ([]byte, error)
@@ -198,6 +199,13 @@ func (r *rig) Events(_ context.Context, from, to time.Time) ([]event.Event, erro
 			out = append(out, e)
 		}
 	}
+	if r.dayErr != nil {
+		err := r.dayErr(from, to)
+		if err != nil && !errors.Is(err, protect.ErrOddEvent) {
+			out = nil
+		}
+		return out, err
+	}
 	return out, nil
 }
 
@@ -243,7 +251,7 @@ func (s store) Put(ctx context.Context, local string, n clipname.Name) error {
 		return err
 	}
 	s.puts = append(s.puts, n.Path())
-	s.files[n.Path()] = archive.File{Path: n.Path(), Size: info.Size(), ModTime: s.now}
+	s.files[n.Path()] = archive.File{Path: n.Path(), Size: info.Size()}
 	return nil
 }
 
@@ -253,7 +261,7 @@ func (s store) PutLost(_ context.Context, n clipname.Name, reason string) error 
 	}
 	n.Lost = true
 	s.lost[n.EventID] = reason
-	s.files[n.Path()] = archive.File{Path: n.Path(), Size: 100, ModTime: s.now}
+	s.files[n.Path()] = archive.File{Path: n.Path(), Size: 100}
 	return nil
 }
 

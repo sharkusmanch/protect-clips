@@ -10,6 +10,7 @@ import (
 // before it, as in Protect's exports.
 type Options struct {
 	Duration      time.Duration
+	Video         time.Duration // of the video track, if it is not Duration
 	Width, Height int
 	MdatBytes     int
 	MoovFirst     bool // moov before mdat; Protect puts it last
@@ -29,11 +30,14 @@ func BuildWith(o Options) []byte {
 	if o.Timescale == 0 && !o.ZeroTimescale {
 		o.Timescale = 90000
 	}
-	units := uint64(o.Duration.Seconds() * float64(o.Timescale))
+	if o.Video == 0 {
+		o.Video = o.Duration
+	}
+	units, video := uint64(o.Duration.Seconds()*float64(o.Timescale)), uint64(o.Video.Seconds()*float64(o.Timescale))
 	ftyp := Box("ftyp", []byte("mp42\x00\x00\x00\x01mp41mp42isomavc1"))
 	moov := Box("moov", mvhd(o, units), track(o, units, 0, 0))
 	if !o.NoVideo {
-		moov = Box("moov", mvhd(o, units), track(o, units, 0, 0), track(o, units, o.Width, o.Height))
+		moov = Box("moov", mvhd(o, units), track(o, units, 0, 0), track(o, video, o.Width, o.Height))
 	}
 	mdat := Box("mdat", make([]byte, o.MdatBytes))
 	if o.Large {

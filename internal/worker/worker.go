@@ -95,6 +95,9 @@ const (
 	footageAge      = 29 * 24 * time.Hour // Protect keeps full quality about this long
 	expireAfter     = 24 * time.Hour      // at least this long is an event tried before it expires
 
+	// A listing that lost more files than this, and more than 5%, is not believed.
+	mayVanish = 20
+
 	folder     = "new" // the archive this service writes, in metrics
 	tempPrefix = "clip-"
 )
@@ -108,14 +111,18 @@ type clip struct {
 	lastError  string
 	nextTry    time.Time
 	shortSince time.Time // when the footage was first found to be too short
+	shorts     int       // how often it was
 }
 
-// saved is what the archive has about an event.
-type saved struct {
-	camera  string
-	seconds int
-	lost    bool             // a record that there is no footage, instead of a clip
-	files   map[string]int64 // sizes by path; more than one if an older version could not be removed
+// file is a clip in the archive, or a record that there is none.
+type file struct {
+	clipname.Name
+	size int64
+}
+
+// covers reports whether a file holds all of an event. Names keep the start to the second only.
+func (f file) covers(e event.Event) bool {
+	return f.StartMS <= e.StartMS && f.StartMS+int64(f.Seconds)*1000+1000 >= e.EndMS
 }
 
 // Worker does everything in the goroutine that calls Run. Status and Accept may be called from others.
@@ -130,17 +137,19 @@ type Worker struct {
 	// Used only by Run.
 	nextList, nextCameras, nextFast, nextFull, nextClean, nextExport time.Time
 
-	protectOK bool // the last event query worked
-	pcloudOK  bool // the last call to the archive worked
-	counted   map[string]counted
+	protectOK   bool // the last event query worked
+	archiveOK   bool // the last call to the archive worked
+	failed      bool // the last attempt to save a clip failed
+	fullFails   int  // full checks that failed in a row
+	uploadFails int  // uploads that failed in a row
+	counted     map[string]counted
 
 	mu      sync.Mutex // guards the rest, which only Run and Accept change
 	listed  bool       // a listing has been accepted, so we know what is saved
 	cameras map[string]camera
 	labels  map[string]*label // by name, every one used so far
 	missing map[string]*clip
-	open    map[string]event.Event
-	saved   map[string]saved
+	saved   map[string]map[string]file // by event ID and path
 	files   int
 	bytes   int64
 	oldest  int64 // epoch ms
@@ -166,7 +175,7 @@ func New(src Source, store Store, m *metrics.Metrics, heart *web.Heart, log *slo
 	w := &Worker{
 		src: src, store: store, m: m, heart: heart, log: log, opt: opt,
 		counted: map[string]counted{}, labels: map[string]*label{}, missing: map[string]*clip{},
-		open: map[string]event.Event{}, saved: map[string]saved{},
+		saved: map[string]map[string]file{},
 	}
 	w.beat()
 	return w
@@ -212,9 +221,11 @@ func (w *Worker) round(ctx context.Context) {
 		w.check(ctx, "fast", w.fast)
 	}
 	if w.protectOK && w.due(w.nextFull) {
-		w.nextFull = w.opt.Now().Add(fullRetry)
 		if w.check(ctx, "full", w.full) {
-			w.nextFull = w.opt.Now().Add(w.opt.FullEvery)
+			w.fullFails, w.nextFull = 0, w.opt.Now().Add(w.opt.FullEvery)
+		} else {
+			w.nextFull = w.opt.Now().Add(backoff(fullRetry, w.fullFails, maxPause))
+			w.fullFails++
 		}
 	}
 	if w.due(w.nextClean) {
@@ -225,7 +236,7 @@ func (w *Worker) round(ctx context.Context) {
 		w.beat()
 	}
 	if w.canSave() && w.due(w.nextExport) {
-		if c := w.newestDue(); c != nil {
+		if c := w.next(); c != nil {
 			w.publish() // a clip can take minutes
 			w.save(ctx, c)
 		}
@@ -235,7 +246,7 @@ func (w *Worker) round(ctx context.Context) {
 func (w *Worker) due(t time.Time) bool { return !w.opt.Now().Before(t) }
 
 // canSave is false while either side is down: a clip would only use up its retries.
-func (w *Worker) canSave() bool { return w.listed && w.protectOK && w.pcloudOK }
+func (w *Worker) canSave() bool { return w.listed && w.protectOK && w.archiveOK }
 
 // idle is the time until something is due.
 func (w *Worker) idle() time.Duration {
@@ -262,6 +273,11 @@ func (w *Worker) idle() time.Duration {
 		w.mu.Unlock()
 	}
 	return max(0, next.Sub(w.opt.Now()))
+}
+
+// backoff doubles a pause with every failure.
+func backoff(first time.Duration, failures int, most time.Duration) time.Duration {
+	return min(first<<min(failures, 10), most)
 }
 
 func later(a, b time.Time) time.Time {
@@ -291,20 +307,20 @@ func (w *Worker) check(ctx context.Context, name string, f func(context.Context)
 // list replaces what we know about the archive.
 func (w *Worker) list(ctx context.Context) error {
 	if !w.listed {
-		if err := w.pcloud(w.store.Init(ctx)); err != nil {
+		if err := w.remote(w.store.Init(ctx)); err != nil {
 			return err
 		}
 	}
 	files, err := w.store.List(ctx)
-	if w.pcloud(err) != nil {
+	if w.remote(err) != nil {
 		return err
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.listed && len(files)*100 < w.files*95 {
+	if gone := w.files - len(files); w.listed && gone > mayVanish && gone*20 > w.files {
 		return fmt.Errorf("the archive went from %d to %d files: not believed, restart to accept it", w.files, len(files))
 	}
-	w.saved, w.files, w.bytes, w.oldest = map[string]saved{}, 0, 0, 0
+	w.saved, w.files, w.bytes, w.oldest = map[string]map[string]file{}, 0, 0, 0
 	var strange []string
 	for _, f := range files {
 		n, err := clipname.Parse(f.Path)
@@ -314,13 +330,13 @@ func (w *Worker) list(ctx context.Context) error {
 			w.bytes += f.Size
 			continue
 		}
-		w.addFile(n, f.Path, f.Size)
+		w.addFile(f.Path, file{n, f.Size})
 	}
 	if len(strange) > 0 {
 		w.log.Warn("files in the archive that are not clips", "count", len(strange), "first", strange[0])
 	}
 	for id, c := range w.missing {
-		if s, ok := w.saved[id]; ok && s.seconds >= c.event.Seconds() {
+		if w.has(c.event) {
 			delete(w.missing, id)
 		}
 	}
@@ -328,24 +344,39 @@ func (w *Worker) list(ctx context.Context) error {
 	return nil
 }
 
+// has reports whether an event needs no further work. The caller holds mu.
+func (w *Worker) has(e event.Event) bool {
+	for _, f := range w.saved[e.ID] {
+		if f.covers(e) {
+			return true
+		}
+	}
+	return false
+}
+
 // addFile records a file in the archive. The caller holds mu.
-func (w *Worker) addFile(n clipname.Name, path string, size int64) {
-	s, known := w.saved[n.EventID]
-	if !known {
-		s.files = map[string]int64{}
+func (w *Worker) addFile(path string, f file) {
+	w.dropFile(f.EventID, path)
+	if w.saved[f.EventID] == nil {
+		w.saved[f.EventID] = map[string]file{}
 	}
-	if !known || n.Seconds > s.seconds || n.Seconds == s.seconds && s.lost {
-		s.camera, s.seconds, s.lost = n.Camera, n.Seconds, n.Lost
-	}
-	s.files[path] = size
-	w.saved[n.EventID] = s
+	w.saved[f.EventID][path] = f
 	w.files++
-	w.bytes += size
-	if w.oldest == 0 || n.StartMS < w.oldest {
-		w.oldest = n.StartMS
+	w.bytes += f.size
+	if w.oldest == 0 || f.StartMS < w.oldest {
+		w.oldest = f.StartMS
 	}
-	if l := w.label(n.Camera); !n.Lost {
-		l.lastVerified = max(l.lastVerified, n.StartMS+int64(n.Seconds)*1000)
+	if l := w.label(f.Camera); !f.Lost {
+		l.lastVerified = max(l.lastVerified, f.StartMS+int64(f.Seconds)*1000)
+	}
+}
+
+// dropFile forgets a file, if it was there. The caller holds mu.
+func (w *Worker) dropFile(eventID, path string) {
+	if f, ok := w.saved[eventID][path]; ok {
+		delete(w.saved[eventID], path)
+		w.files--
+		w.bytes -= f.size
 	}
 }
 
@@ -363,14 +394,15 @@ func (w *Worker) fast(ctx context.Context) error {
 	now := w.opt.Now()
 	events, err := w.src.Events(ctx, now.Add(-w.opt.FastWindow), now.Add(ahead))
 	w.protectOK = w.protect(err) == nil
-	w.observe(events)
-	return errors.Join(camerasErr, err)
+	return errors.Join(camerasErr, err, w.observe(events))
 }
 
-// full looks for events of the last weeks, one day per query, newest first.
+// full looks for events of the last weeks, one day per query, newest first. A day that fails does not
+// hide the days before it, but it makes the check a failed one.
 func (w *Worker) full(ctx context.Context) error {
 	now := w.opt.Now()
-	seen := map[string]bool{}
+	var errs []error
+	finished, failed := 0, false
 	for day := range w.opt.FullDays {
 		from, to := now.Add(-time.Duration(day+1)*24*time.Hour), now.Add(-time.Duration(day)*24*time.Hour)
 		if day == 0 {
@@ -380,23 +412,19 @@ func (w *Worker) full(ctx context.Context) error {
 		}
 		events, err := w.src.Events(ctx, from, to)
 		w.protectOK = w.protect(err) == nil
-		if err != nil {
-			return err
-		}
-		w.observe(events)
-		for _, e := range events {
-			seen[e.ID] = true
-		}
+		errs = append(errs, err, w.observe(events))
 		w.publish()
 		w.beat()
-	}
-	w.mu.Lock()
-	for id := range w.open {
-		if !seen[id] {
-			delete(w.open, id)
+		if failed && !w.protectOK {
+			return errors.Join(errs...) // two in a row: it is not the day, Protect is down
+		}
+		failed = !w.protectOK
+		for _, e := range events {
+			if d := w.opt.Policy.Decide(e); e.EndMS > 0 && (d == event.Want || d == event.Held) {
+				finished++
+			}
 		}
 	}
-	w.mu.Unlock()
 	// Not by absence: Protect may list nothing for a while and then everything again.
 	for id, c := range w.counted {
 		if now.Sub(time.UnixMilli(c.startMS)) > time.Duration(w.opt.FullDays+1)*24*time.Hour {
@@ -404,6 +432,12 @@ func (w *Worker) full(ctx context.Context) error {
 		}
 	}
 	w.expire(ctx)
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if finished == 0 {
+		return fmt.Errorf("Protect lists no finished event of the approved cameras in %d days: may this account see them?", w.opt.FullDays)
+	}
 	return nil
 }
 
@@ -412,7 +446,7 @@ func (w *Worker) readCameras(ctx context.Context) error {
 	if w.protect(err) != nil {
 		return err
 	}
-	cameras, states := map[string]camera{}, map[string]int{"approved": 0, "excluded": 0, "held": 0}
+	cameras, states := map[string]camera{}, map[string]int{"approved": 0, "excluded": 0, "held": 0, "missing": 0}
 	for _, c := range list {
 		v := camera{name: clipname.Folder(c.Name), state: "held", pixels: c.Width * c.Height}
 		if c.Name == "" {
@@ -427,15 +461,23 @@ func (w *Worker) readCameras(ctx context.Context) error {
 		cameras[c.ID] = v
 		states[v.state]++
 	}
+	for id := range w.opt.Policy.Approved {
+		if _, listed := cameras[id]; !listed {
+			v := w.cameras[id] // keeps the name it had
+			v.state = "missing"
+			cameras[id] = v
+			states[v.state]++
+		}
+	}
 	for state, n := range states {
 		w.m.Cameras.WithLabelValues(state).Set(float64(n))
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.cameras = cameras
-	for id, c := range cameras {
-		if c.state != "excluded" {
-			w.name(id)
+	for _, c := range cameras {
+		if c.name != "" {
+			w.label(c.name)
 		}
 	}
 	return nil
@@ -462,32 +504,37 @@ func (w *Worker) label(name string) *label {
 
 // observe takes in events from Protect. Only what Protect says about an event changes its state: an
 // event that is not in the list stays as it is.
-func (w *Worker) observe(events []event.Event) {
+func (w *Worker) observe(events []event.Event) error {
+	var err error
 	now := w.opt.Now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, e := range events {
 		d := w.opt.Policy.Decide(e)
+		if d == event.NoCamera {
+			w.count(e, d)
+			err = fmt.Errorf("event %s of type %s names no camera: has Protect's API changed?", e.ID, e.Type)
+			continue
+		}
 		if d != event.Want && d != event.Held {
 			w.count(e, d)
 			delete(w.missing, e.ID)
-			delete(w.open, e.ID)
 			continue
 		}
-		if e.EndMS == 0 {
-			w.open[e.ID] = e
-			continue
+		end := time.UnixMilli(e.EndMS)
+		ended := e.EndMS > 0 && !end.After(now.Add(ahead))
+		if ended && now.Sub(end) < w.opt.Settle || !ended && now.Sub(time.UnixMilli(e.StartMS)) <= neverEndedAfter {
+			continue // a later check will see it again
 		}
-		delete(w.open, e.ID)
-		if now.Sub(time.UnixMilli(e.EndMS)) < w.opt.Settle {
-			continue
+		if ended {
+			w.count(e, d)
+			if d == event.Want {
+				l := w.label(w.name(e.CameraID))
+				l.lastEvent = max(l.lastEvent, e.EndMS)
+			}
 		}
-		w.count(e, d)
-		if d == event.Want {
-			l := w.label(w.name(e.CameraID))
-			l.lastEvent = max(l.lastEvent, e.EndMS)
-		}
-		if s, ok := w.saved[e.ID]; ok && s.seconds >= e.Seconds() {
+		if w.has(e) {
+			delete(w.missing, e.ID)
 			continue
 		}
 		c := w.missing[e.ID]
@@ -495,18 +542,21 @@ func (w *Worker) observe(events []event.Event) {
 			c = &clip{firstSeen: now, reason: metrics.Waiting}
 			w.missing[e.ID] = c
 		} else if c.event.StartMS != e.StartMS || c.event.EndMS != e.EndMS {
-			c.nextTry, c.shortSince = time.Time{}, time.Time{}
+			c.nextTry, c.attempts, c.shortSince, c.shorts = time.Time{}, 0, time.Time{}, 0
 		}
 		c.event = e
 		switch {
 		case d == event.Held:
 			c.reason = metrics.CameraHeld
+		case !ended:
+			c.reason = metrics.NeverEnded
 		case time.Duration(e.EndMS-e.StartMS)*time.Millisecond > w.opt.MaxLength:
 			c.reason = metrics.TooLong
 		case c.skipped():
 			c.reason = metrics.Waiting
 		}
 	}
+	return err
 }
 
 // count counts an event once per decision. The caller holds mu.
@@ -529,11 +579,17 @@ func (w *Worker) count(e event.Event, d event.Decision) {
 	}
 }
 
-// skipped reports a clip that is not fetched until someone changes the configuration.
-func (c *clip) skipped() bool { return c.reason == metrics.TooLong || c.reason == metrics.CameraHeld }
+// skipped reports a clip that is not fetched as things are.
+func (c *clip) skipped() bool {
+	return c.reason == metrics.TooLong || c.reason == metrics.NeverEnded || c.reason == metrics.CameraHeld
+}
 
-// protect records whether a call to Protect worked, and returns its error.
+// protect records whether a call to Protect worked, and returns its error. An odd event in a good answer
+// is no reason to stop saving the others.
 func (w *Worker) protect(err error) error {
+	if errors.Is(err, protect.ErrOddEvent) {
+		err = nil
+	}
 	if t := w.src.CertificateExpiry(); !t.IsZero() {
 		w.m.CertificateExpiry.Set(unix(t))
 	}
@@ -546,10 +602,10 @@ func (w *Worker) protect(err error) error {
 	return err
 }
 
-// pcloud records whether a call to the archive worked, and returns its error.
-func (w *Worker) pcloud(err error) error {
-	w.pcloudOK = err == nil
-	w.m.PCloudUp.Set(boolean(err == nil))
+// remote records whether a call to the archive worked, and returns its error.
+func (w *Worker) remote(err error) error {
+	w.archiveOK = err == nil
+	w.m.ArchiveUp.Set(boolean(err == nil))
 	return err
 }
 
@@ -563,7 +619,7 @@ func (w *Worker) publish() {
 func (w *Worker) publishLocked() {
 	now := w.opt.Now()
 	type key struct{ camera, reason string }
-	missing, age, never, lost := map[key]int{}, map[string]time.Duration{}, map[string]int{}, map[string]int{}
+	missing, age, lost := map[key]int{}, map[string]time.Duration{}, map[string]int{}
 	for _, c := range w.missing {
 		cam := w.name(c.event.CameraID)
 		missing[key{cam, c.reason}]++
@@ -571,14 +627,16 @@ func (w *Worker) publishLocked() {
 			age[cam] = max(age[cam], now.Sub(c.since()))
 		}
 	}
-	for _, e := range w.open {
-		if now.Sub(time.UnixMilli(e.StartMS)) > neverEndedAfter {
-			never[w.name(e.CameraID)]++
+	for _, files := range w.saved {
+		camera := ""
+		for _, f := range files {
+			if camera = f.Camera; !f.Lost {
+				camera = ""
+				break
+			}
 		}
-	}
-	for _, s := range w.saved {
-		if s.lost {
-			lost[s.camera]++
+		if camera != "" {
+			lost[camera]++
 		}
 	}
 	for cam, l := range w.labels {
@@ -586,7 +644,6 @@ func (w *Worker) publishLocked() {
 			w.m.Missing.WithLabelValues(cam, reason).Set(float64(missing[key{cam, reason}]))
 		}
 		w.m.OldestMissingAge.WithLabelValues(cam).Set(age[cam].Seconds())
-		w.m.NeverEnded.WithLabelValues(cam).Set(float64(never[cam]))
 		w.m.Lost.WithLabelValues(cam).Set(float64(lost[cam]))
 		if l.lastEvent > 0 {
 			w.m.LastEvent.WithLabelValues(cam).Set(float64(l.lastEvent) / 1000)

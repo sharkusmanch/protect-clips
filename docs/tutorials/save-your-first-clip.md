@@ -50,8 +50,8 @@ run() {
 run ghcr.io/sharkusmanch/protect-clips:0.1 check
 ```
 
-It lists every camera as `held`, followed by its ID and name, and ends with `no wanted event in the last 7
-days`. Both are expected, because you have not approved a camera yet.
+It lists every camera as `held`, followed by its ID and name, and the made-up one as `missing`. It ends with
+`no wanted event in the last 7 days`. All of that is expected, because you have not approved a real camera yet.
 
 Copy the ID of a camera that sees some movement and put it in `settings.env` as `CAMERAS`.
 

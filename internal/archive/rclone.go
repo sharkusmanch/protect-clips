@@ -32,9 +32,8 @@ const (
 
 // File is a file in the archive.
 type File struct {
-	Path    string
-	Size    int64
-	ModTime time.Time
+	Path string
+	Size int64
 }
 
 // Rclone is an archive under Root, a folder on an rclone remote.
@@ -57,7 +56,7 @@ func (r Rclone) Init(ctx context.Context) error {
 
 // List returns every file except those still in incoming/. After an error it returns no files.
 func (r Rclone) List(ctx context.Context) ([]File, error) {
-	out, err := r.run(ctx, listTimeout, "lsjson", "-R", "--files-only", "--fast-list", "--no-mimetype",
+	out, err := r.run(ctx, listTimeout, "lsjson", "-R", "--files-only", "--fast-list", "--no-mimetype", "--no-modtime",
 		"--exclude", "/"+clipname.Incoming+"/**", r.at(""))
 	if err != nil {
 		return nil, err
@@ -95,7 +94,7 @@ func (r Rclone) Put(ctx context.Context, local string, n clipname.Name) error {
 }
 
 func (r Rclone) verify(ctx context.Context, p string, want int64) error {
-	out, err := r.run(ctx, quickTimeout, "lsjson", "--stat", "--no-mimetype", r.at(p))
+	out, err := r.run(ctx, quickTimeout, "lsjson", "--stat", "--no-mimetype", "--no-modtime", r.at(p))
 	if err != nil {
 		return err
 	}

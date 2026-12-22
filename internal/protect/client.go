@@ -32,6 +32,7 @@ var (
 	ErrLoginBackoff = errors.New("waiting before the next login")
 	ErrNotVideo     = errors.New("the answer is not a video")
 	ErrTruncated    = errors.New("the video is incomplete")
+	ErrOddEvent     = errors.New("an event has an unusable ID or start")
 )
 
 // StatusError is an HTTP answer other than 200.
@@ -49,6 +50,7 @@ const (
 
 	minLoginPause = time.Minute
 	maxLoginPause = 15 * time.Minute
+	maxRetryAfter = time.Hour
 )
 
 // Config is what New needs. OnRequest is called once per request with its HTTP status, or 0
@@ -171,8 +173,10 @@ func (c *Client) Cameras(ctx context.Context) ([]Camera, error) {
 
 // Events returns every event that started between from and to, unfinished ones included (EndMS 0).
 // It never returns a shortened list: when the console cuts an answer off, it asks for less at a time.
+// With ErrOddEvent it still returns all the other events; any other error comes without events.
 func (c *Client) Events(ctx context.Context, from, to time.Time) ([]event.Event, error) {
 	var out []event.Event
+	var odd error
 	seen := map[string]bool{}
 	var fetch func(from, to int64) error
 	fetch = func(from, to int64) error {
@@ -191,9 +195,12 @@ func (c *Client) Events(ctx context.Context, from, to time.Time) ([]event.Event,
 			return fetch(mid, to)
 		}
 		for _, e := range page {
-			if !seen[e.ID] {
+			switch {
+			case !eventID.MatchString(e.ID) || e.Start <= 0:
+				odd = fmt.Errorf("events: %w: ID %q, start %d", ErrOddEvent, e.ID, e.Start)
+			case !seen[e.ID]:
 				seen[e.ID] = true
-				out = append(out, e)
+				out = append(out, event.Event{ID: e.ID, CameraID: e.Camera, Type: e.Type, Detections: e.Detections, StartMS: e.Start, EndMS: e.End})
 			}
 		}
 		return nil
@@ -201,21 +208,23 @@ func (c *Client) Events(ctx context.Context, from, to time.Time) ([]event.Event,
 	if err := fetch(from.UnixMilli(), to.UnixMilli()); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return out, odd
 }
 
 // An event ID becomes part of a file name.
 var eventID = regexp.MustCompile(`^[0-9A-Za-z_-]+$`)
 
-func (c *Client) eventPage(ctx context.Context, from, to int64) ([]event.Event, error) {
-	var raw []struct {
-		ID         string   `json:"id"`
-		Type       string   `json:"type"`
-		Camera     string   `json:"camera"`
-		Start      int64    `json:"start"`
-		End        int64    `json:"end"`
-		Detections []string `json:"smartDetectTypes"`
-	}
+type rawEvent struct {
+	ID         string   `json:"id"`
+	Type       string   `json:"type"`
+	Camera     string   `json:"camera"`
+	Start      int64    `json:"start"`
+	End        int64    `json:"end"`
+	Detections []string `json:"smartDetectTypes"`
+}
+
+func (c *Client) eventPage(ctx context.Context, from, to int64) ([]rawEvent, error) {
+	var raw []rawEvent
 	q := url.Values{
 		"start": {strconv.FormatInt(from, 10)},
 		"end":   {strconv.FormatInt(to, 10)},
@@ -227,14 +236,7 @@ func (c *Client) eventPage(ctx context.Context, from, to int64) ([]event.Event, 
 	if raw == nil {
 		return nil, errors.New("events: the answer is not a list")
 	}
-	out := make([]event.Event, len(raw))
-	for i, r := range raw {
-		if !eventID.MatchString(r.ID) || r.Start <= 0 {
-			return nil, fmt.Errorf("events: unexpected ID %q or start %d", r.ID, r.Start)
-		}
-		out[i] = event.Event{ID: r.ID, CameraID: r.Camera, Type: r.Type, Detections: r.Detections, StartMS: r.Start, EndMS: r.End}
-	}
-	return out, nil
+	return raw, nil
 }
 
 // Export writes the full-quality footage between two times to w and returns its size.
@@ -340,16 +342,28 @@ func (c *Client) login(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		c.loginPause = min(max(2*c.loginPause, minLoginPause), maxLoginPause)
-		pause := c.loginPause
-		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
-			pause = max(pause, time.Duration(s)*time.Second)
+		pause := minLoginPause
+		if resp.StatusCode < 500 { // otherwise the console is only starting, and has not looked at the password
+			c.loginPause = min(max(2*c.loginPause, minLoginPause), maxLoginPause)
+			pause = c.loginPause
 		}
-		c.notBefore = c.cfg.Now().Add(pause)
+		c.notBefore = c.cfg.Now().Add(max(pause, c.retryAfter(resp)))
 		return fmt.Errorf("login: %w", StatusError{resp.StatusCode})
 	}
 	c.signedIn, c.loginPause = true, 0
 	return nil
+}
+
+// retryAfter is how long the console asks us to wait, in seconds or until a date. We wait an hour at most.
+func (c *Client) retryAfter(resp *http.Response) time.Duration {
+	v := resp.Header.Get("Retry-After")
+	if s, err := strconv.ParseInt(v, 10, 64); err == nil {
+		return time.Duration(min(s, int64(maxRetryAfter/time.Second))) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return min(t.Sub(c.cfg.Now()), maxRetryAfter)
+	}
+	return 0
 }
 
 func (c *Client) do(ctx context.Context, endpoint, method, u string, body []byte) (*http.Response, error) {

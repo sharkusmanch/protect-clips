@@ -77,16 +77,33 @@ func Parse(path string) (Name, error) {
 	}, nil
 }
 
-// Kind describes what was detected, such as "smartDetectZone (person vehicle)".
+// These keep a whole file name below 143 bytes, the most that rclone's crypt remote can store in a file
+// name of 255.
+const (
+	maxType = 30
+	maxKind = 50
+)
+
+// Kind describes what was detected, such as "smartDetectZone (person vehicle)". What does not fit
+// becomes "more".
 func Kind(e event.Event) string {
+	kind := token(e.Type)
+	kind = kind[:min(len(kind), maxType)]
 	if len(e.Detections) == 0 {
-		return token(e.Type)
+		return kind
 	}
-	ds := make([]string, len(e.Detections))
+	kind += " ("
 	for i, d := range e.Detections {
-		ds[i] = token(d)
+		word, rest := token(d), len(")")
+		if i < len(e.Detections)-1 {
+			rest = len(" more)")
+		}
+		if len(kind)+len(word)+rest > maxKind {
+			return kind + "more)"
+		}
+		kind += word + " "
 	}
-	return token(e.Type) + " (" + strings.Join(ds, " ") + ")"
+	return strings.TrimSuffix(kind, " ") + ")"
 }
 
 // token keeps a word from Protect from breaking the format.

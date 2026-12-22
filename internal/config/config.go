@@ -26,7 +26,8 @@ type Config struct {
 // the 5 minutes an export may take.
 const maxEventLength = time.Hour
 
-var cameraID = regexp.MustCompile(`^[0-9a-f]{24}$`)
+// Protect uses the first form for cameras, and the second one for newer objects of other kinds.
+var cameraID = regexp.MustCompile(`^([0-9a-f]{24}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
 
 // Load reads and checks all settings. The error lists every mistake, and never shows a value of a
 // secret.
@@ -51,7 +52,7 @@ func Load(getenv func(string) string) (Config, error) {
 		out := map[string]bool{}
 		for _, id := range strings.FieldsFunc(getenv(name), func(r rune) bool { return strings.ContainsRune(", ;\t\r\n", r) }) {
 			if !cameraID.MatchString(id) {
-				fail(name, "%q is not a camera ID (24 hex characters)", id)
+				fail(name, "%q is not a camera ID (24 hex characters or a UUID)", id)
 			}
 			out[id] = true
 		}

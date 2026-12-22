@@ -11,8 +11,10 @@ without such a clip is a metric, so you can alert on it.
 - **The console's certificate is pinned**, because it is self-signed.
 - **Only cameras you approve are saved.** A camera you have not decided about is held and reported.
 
-It uses Protect's private API, since the official one cannot export clips. A Protect update can break it;
-the metrics then show it.
+It works with any remote that rclone supports.
+
+It uses Protect's private API, since the official one cannot export clips. A Protect update can break it, so
+its checks treat an answer that makes no sense as a failure, not as "nothing to do".
 
 ## Documentation
 

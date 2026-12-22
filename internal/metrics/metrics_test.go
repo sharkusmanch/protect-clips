@@ -44,12 +44,12 @@ func TestAllSpecMetricsExist(t *testing.T) {
 	m.ArchiveOldest.WithLabelValues("new").Set(1)
 	m.Purged.WithLabelValues("new").Inc()
 	want := []string{
-		"archive_bytes", "archive_files", "archive_oldest_timestamp_seconds", "cameras",
+		"archive_bytes", "archive_files", "archive_oldest_timestamp_seconds", "archive_up", "cameras",
 		"certificate_expiry_timestamp_seconds", "certificate_match", "check_duration_seconds",
 		"downloaded_bytes_total", "downloaded_total", "event_to_verified_seconds", "events_excluded_total",
 		"events_seen_total", "export_duration_seconds", "failures_total", "last_event_timestamp_seconds",
 		"last_success_timestamp_seconds", "last_verified_timestamp_seconds", "lost", "lowres_total", "missing",
-		"never_ended", "oldest_missing_age_seconds", "pcloud_up", "protect_requests_total", "protect_up",
+		"oldest_missing_age_seconds", "protect_requests_total", "protect_up",
 		"purged_total", "short_total", "unknown_type_total", "upload_duration_seconds",
 		"uploaded_bytes_total", "uploaded_total", "verified_total",
 	}
@@ -77,8 +77,8 @@ func TestAllSpecMetricsExist(t *testing.T) {
 	if list := "`" + strings.Join(MissingReasons, "`, `") + "`"; !strings.Contains(string(raw), list) {
 		t.Errorf("docs/reference/metrics.md lacks the reasons %s", list)
 	}
-	if len(want) != 32 {
-		t.Errorf("the design lists 32 metrics, not %d", len(want))
+	if len(want) != 31 {
+		t.Errorf("the design lists 31 metrics, not %d", len(want))
 	}
 }
 
@@ -90,12 +90,12 @@ func TestSeriesStartAtZero(t *testing.T) {
 			t.Errorf("last success of %s = %v", check, n)
 		}
 	}
-	if got := testutil.CollectAndCount(m.EventsExcluded); got != 3 {
-		t.Errorf("%d series for excluded events, want 3", got)
+	if got := testutil.CollectAndCount(m.EventsExcluded); got != 4 {
+		t.Errorf("%d series for excluded events, want 4", got)
 	}
 	m.AddCamera("Yard")
-	if got := testutil.CollectAndCount(m.Missing); got != len(MissingReasons) || got != 7 {
-		t.Errorf("%d series for missing, want 7", got)
+	if got := testutil.CollectAndCount(m.Missing); got != len(MissingReasons) || got != 8 {
+		t.Errorf("%d series for missing, want 8", got)
 	}
 	if got := testutil.CollectAndCount(m.Failures); got < 10 {
 		t.Errorf("only %d series for failures", got)

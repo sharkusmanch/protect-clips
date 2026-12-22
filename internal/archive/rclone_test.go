@@ -15,7 +15,7 @@ import (
 	"github.com/sharkusmanch/protect-clips/internal/clipname"
 )
 
-const id = "01a294a0-3a4d-77e0-a607-9a2d661c1818"
+const id = "0190a0b0-c0d0-7e00-8f00-000000000001"
 
 func clip() clipname.Name {
 	return clipname.Name{Camera: "Yard 🐶", StartMS: 1766340263000, Seconds: 15, Kind: "smartDetectZone (person)", EventID: id}
@@ -95,7 +95,7 @@ func TestPutThenList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 1 || files[0].Path != clip().Path() || files[0].Size != 7 || files[0].ModTime.IsZero() {
+	if len(files) != 1 || files[0].Path != clip().Path() || files[0].Size != 7 {
 		t.Errorf("List() = %+v, want only %q with 7 bytes", files, clip().Path())
 	}
 }

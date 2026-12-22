@@ -99,6 +99,13 @@ func (c *console) add(id, camera string, ago time.Duration) int64 {
 	return start
 }
 
+// change alters the event that was added last.
+func (c *console) change(field string, value any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events[len(c.events)-1][field] = value
+}
+
 type output struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -191,6 +198,14 @@ func TestService(t *testing.T) {
 	c.add("private", bed, time.Minute)
 	c.add("undecided", shed, time.Minute)
 	c.broken = strconv.FormatInt(c.add("gone", yard, 2*time.Minute), 10)
+	c.add("speech", yard, 50*time.Second)
+	c.change("smartDetectTypes", []string{"alrmSpeak"})
+	c.add("baby", yard, 50*time.Second)
+	c.change("smartDetectTypes", []string{"alrmBabyCry"})
+	c.add("door", yard, 50*time.Second)
+	c.change("type", "sensorOpened")
+	f.vars["MAX_EVENT_LENGTH"] = "30s"
+	c.change("end", c.add("long", yard, 50*time.Second)+31_000)
 
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
@@ -205,6 +220,10 @@ func TestService(t *testing.T) {
 		m := httpGet(f.app.public, "/metrics")
 		return strings.Contains(m, `protect_clips_missing{camera="Yard",reason="download"} 1`) &&
 			strings.Contains(m, `protect_clips_missing{camera="Shed",reason="camera_held"} 1`) &&
+			strings.Contains(m, `protect_clips_missing{camera="Yard",reason="too_long"} 1`) &&
+			strings.Contains(m, `protect_clips_events_excluded_total{reason="detection_type"} 2`) &&
+			strings.Contains(m, `protect_clips_events_excluded_total{reason="event_type"} 1`) &&
+			!strings.Contains(m, "protect_clips_unknown_type_total") &&
 			strings.Contains(m, `protect_clips_protect_requests_total{code="404",endpoint="export"} 1`) &&
 			strings.Contains(m, `protect_clips_verified_total{camera="Yard"} 1`)
 	})
@@ -235,10 +254,11 @@ func TestService(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("did not stop")
 	}
-	for _, camera := range c.exports {
-		if camera != yard {
-			t.Errorf("exported from %s", camera)
-		}
+	if got := fmt.Sprint(c.exports); got != fmt.Sprint([]string{yard, yard}) {
+		t.Errorf("exports = %v, want only the wanted clip and the broken one", got)
+	}
+	if left, _ := os.ReadDir(os.TempDir()); len(left) != 0 {
+		t.Errorf("temporary files left: %v", left)
 	}
 	for name, text := range map[string]string{"stdout": f.out.String(), "stderr": f.err.String()} {
 		if strings.Contains(text, "hunter2") {
@@ -258,13 +278,14 @@ func TestCheckChangesNothing(t *testing.T) {
 	c.add("older", yard, 3*time.Hour)
 	c.add("wanted", yard, 26*time.Hour)
 	c.add("private", bed, time.Minute)
+	f.vars["CAMERAS"] += " bbbbbbbbbbbbbbbbbbbbbbbb"
 	if err := os.MkdirAll(f.root, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.run(t, "check"); got != 0 {
 		t.Fatalf("check = %d\n%s%s", got, f.out, f.err)
 	}
-	for _, want := range []string{"approved  " + yard + "  Yard  1920x1080", "excluded  " + bed, "held      " + shed + "  Shed", "older", "16s, 1920x1080", "0 files"} {
+	for _, want := range []string{"approved  " + yard + "  Yard  1920x1080", "excluded  " + bed, "held      " + shed + "  Shed", "missing   bbbbbbbbbbbbbbbbbbbbbbbb", "older", "16s, 1920x1080", "0 files"} {
 		if !strings.Contains(f.out.String(), want) {
 			t.Errorf("no %q in\n%s", want, f.out)
 		}

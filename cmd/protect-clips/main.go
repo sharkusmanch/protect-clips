@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -190,7 +192,9 @@ func (a app) check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	unlisted := maps.Clone(p.cfg.Cameras)
 	for _, c := range cameras {
+		delete(unlisted, c.ID)
 		switch {
 		case p.policy.Ignored[c.ID]:
 			fmt.Fprintf(a.stdout, "excluded  %s\n", c.ID)
@@ -199,6 +203,9 @@ func (a app) check(ctx context.Context) error {
 		default:
 			fmt.Fprintf(a.stdout, "held      %s  %s\n", c.ID, c.Name)
 		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(unlisted)) {
+		fmt.Fprintf(a.stdout, "missing   %s  (approved, but Protect does not list it)\n", id)
 	}
 	fmt.Fprintf(a.stdout, "certificate valid until %s\n", p.client.CertificateExpiry().Format(time.DateOnly))
 

@@ -33,6 +33,21 @@ func TestProbeMoovFirst(t *testing.T) {
 	checkGood(t, mp4test.BuildWith(mp4test.Options{Duration: length, Width: 1920, Height: 1080, MdatBytes: 1000, MoovFirst: true}))
 }
 
+// The movie's length is that of its longest track, which can be the sound.
+func TestProbeMeasuresThePicture(t *testing.T) {
+	for _, large := range []bool{false, true} {
+		got, err := Probe(bytes.NewReader(mp4test.BuildWith(mp4test.Options{Duration: length, Video: 3 * time.Second, Width: 1920, Height: 1080, Large: large})))
+		if err != nil || got.Duration != 3*time.Second {
+			t.Errorf("Probe() = %v, %v, want 3 s", got.Duration, err)
+		}
+	}
+	// A picture that claims more than the movie does not count for more.
+	got, err := Probe(bytes.NewReader(mp4test.BuildWith(mp4test.Options{Duration: 3 * time.Second, Video: length, Width: 1920, Height: 1080})))
+	if err != nil || got.Duration != 3*time.Second {
+		t.Errorf("Probe() = %v, %v, want 3 s", got.Duration, err)
+	}
+}
+
 func TestProbe64BitSizes(t *testing.T) {
 	checkGood(t, mp4test.BuildWith(mp4test.Options{Duration: length, Width: 1920, Height: 1080, MdatBytes: 1000, Large: true}))
 }
@@ -67,7 +82,13 @@ func badFiles() map[string][]byte {
 	inMoov := func(parts ...[]byte) []byte {
 		return append(append([]byte{}, ftyp...), mp4test.Box("moov", parts...)...)
 	}
+	unknown, unknown64 := mp4test.Build(length, 1920, 1080, 1000), mp4test.BuildWith(mp4test.Options{Duration: length, Width: 1920, Height: 1080, Large: true})
+	copy(unknown[bytes.Index(unknown, []byte("mvhd"))+4+16:], bytes.Repeat([]byte{0xff}, 4))
+	copy(unknown64[bytes.Index(unknown64, []byte("mvhd"))+4+24:], bytes.Repeat([]byte{0xff}, 8))
 	return map[string][]byte{
+		"unknown duration":                 unknown, // all ones says so
+		"unknown 64-bit duration":          unknown64,
+		"no picture":                       mp4test.BuildWith(mp4test.Options{Duration: length, Video: time.Nanosecond, Width: 1920, Height: 1080}),
 		"empty":                            {},
 		"cut in the footage":               good[:500],
 		"cut in the footage, header first": moovFirst[:len(moovFirst)-10],
@@ -180,6 +201,6 @@ func TestProbeOpenEndedAndUnknownBoxes(t *testing.T) {
 		mp4test.Box("udta", []byte("anything")),
 		mp4test.Box("mvhd", make([]byte, 12), []byte{0, 0, 0x03, 0xe8}, []byte{0, 0, 0x3e, 0x2d}, make([]byte, 80)),
 		mp4test.Box("trak", mp4test.Box("mdia", []byte("anything")),
-			mp4test.Box("tkhd", make([]byte, 76), []byte{0x07, 0x80, 0, 0}, []byte{0x04, 0x38, 0, 0})))
+			mp4test.Box("tkhd", make([]byte, 20), []byte{0, 0, 0x3e, 0x2d}, make([]byte, 52), []byte{0x07, 0x80, 0, 0}, []byte{0x04, 0x38, 0, 0})))
 	checkGood(t, append(moov, 0, 0, 0, 0, 'm', 'd', 'a', 't', 1, 2, 3))
 }

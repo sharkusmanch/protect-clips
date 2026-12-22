@@ -11,7 +11,7 @@ For example:
 | camera | The camera's name when the clip was saved. `/ \ : * ? " < > \|` and control characters become `_` |
 | day, start | When the event started, in UTC |
 | length | The event's length in seconds, rounded up. The clip may be a few seconds longer |
-| kind | Protect's event type, with what was detected in parentheses |
+| kind | Protect's event type, with what was detected in parentheses. If that gets too long, it ends in `more` |
 | `short` | The footage is over 2 seconds shorter than the event |
 | `lowres` | The footage has under 90% of the camera's pixels |
 | event id | Protect's ID. It ties the file to the event |

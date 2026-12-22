@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"time"
 )
 
 // Info is what the headers say about a file.
 type Info struct {
-	Duration      time.Duration
+	Duration      time.Duration // of the picture
 	Width, Height int
 }
 
@@ -98,11 +99,12 @@ func eachBox(b []byte, f func(kind string, body []byte) error) error {
 
 func parseMoov(moov []byte) (Info, error) {
 	var info Info
-	err := eachBox(moov, func(kind string, body []byte) error {
+	var timescale uint32
+	var movie, video uint64 // lengths in units of the timescale
+	err := eachBox(moov, func(kind string, body []byte) (err error) {
 		switch kind {
 		case "mvhd":
-			d, err := movieDuration(body)
-			info.Duration = d
+			timescale, movie, err = movieHeader(body)
 			return err
 		case "trak":
 			return eachBox(body, func(kind string, body []byte) error {
@@ -112,10 +114,12 @@ func parseMoov(moov []byte) (Info, error) {
 				// Width and height are the last two fields, as 16.16 fixed point, in both versions.
 				w := int(binary.BigEndian.Uint16(body[len(body)-8:]))
 				h := int(binary.BigEndian.Uint16(body[len(body)-4:]))
-				if w*h > info.Width*info.Height {
-					info.Width, info.Height = w, h
+				if w*h <= info.Width*info.Height {
+					return nil
 				}
-				return nil
+				info.Width, info.Height = w, h
+				video, err = duration(body, 20, 28)
+				return err
 			})
 		}
 		return nil
@@ -123,35 +127,50 @@ func parseMoov(moov []byte) (Info, error) {
 	switch {
 	case err != nil:
 		return Info{}, err
-	case info.Duration <= 0:
-		return Info{}, errors.New("mp4: no duration")
 	case info.Width == 0:
 		return Info{}, errors.New("mp4: no video track")
+	case timescale == 0:
+		return Info{}, errors.New("mp4: no timescale")
+	}
+	// The movie is as long as its longest track, which may be the sound.
+	seconds := float64(min(movie, video)) / float64(timescale)
+	if seconds > maxDuration.Seconds() {
+		return Info{}, fmt.Errorf("mp4: duration of %.0f s", seconds)
+	}
+	if info.Duration = time.Duration(seconds * float64(time.Second)); info.Duration <= 0 {
+		return Info{}, errors.New("mp4: no duration")
 	}
 	return info, nil
 }
 
-func movieDuration(mvhd []byte) (time.Duration, error) {
-	// version(1) flags(3), then created, modified, timescale, duration: 64-bit times in version 1.
-	timescaleAt, long := 12, len(mvhd) > 0 && mvhd[0] == 1
-	need := 20
-	if long {
-		timescaleAt, need = 20, 32
+func movieHeader(mvhd []byte) (timescale uint32, units uint64, err error) {
+	if units, err = duration(mvhd, 16, 24); err != nil {
+		return 0, 0, err
 	}
-	if len(mvhd) < need {
-		return 0, errors.New("mp4: cut off mvhd")
+	at := 12
+	if mvhd[0] == 1 {
+		at = 20
 	}
-	timescale := binary.BigEndian.Uint32(mvhd[timescaleAt:])
-	units := uint64(binary.BigEndian.Uint32(mvhd[timescaleAt+4:]))
-	if long {
-		units = binary.BigEndian.Uint64(mvhd[timescaleAt+4:])
+	return binary.BigEndian.Uint32(mvhd[at:]), units, nil
+}
+
+// duration reads the field of a header that starts at byte short in version 0, and in version 1, which
+// has 64-bit times, at byte long. All ones mean that the length is not known.
+func duration(header []byte, short, long int) (uint64, error) {
+	if len(header) > 0 && header[0] == 1 {
+		if len(header) < long+8 {
+			return 0, errors.New("mp4: cut off header")
+		}
+		if v := binary.BigEndian.Uint64(header[long:]); v != math.MaxUint64 {
+			return v, nil
+		}
+	} else {
+		if len(header) < short+4 {
+			return 0, errors.New("mp4: cut off header")
+		}
+		if v := binary.BigEndian.Uint32(header[short:]); v != math.MaxUint32 {
+			return uint64(v), nil
+		}
 	}
-	if timescale == 0 {
-		return 0, errors.New("mp4: zero timescale")
-	}
-	seconds := float64(units) / float64(timescale)
-	if seconds > maxDuration.Seconds() {
-		return 0, fmt.Errorf("mp4: duration of %.0f s", seconds)
-	}
-	return time.Duration(seconds * float64(time.Second)), nil
+	return 0, errors.New("mp4: unknown duration")
 }

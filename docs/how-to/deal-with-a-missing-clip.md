@@ -10,6 +10,7 @@
    | `download` | Look at `last_error`. Play the event in Protect: if it does not play there either, the footage is gone and you can give up on it (below). |
    | `short` | Nothing. The camera may still be sending the rest. After 20 minutes the clip is saved as it is. |
    | `upload`, `verify` | Check the remote: is it reachable, is there space left? |
+   | `never_ended` | Protect still calls the event open after an hour. If it does not end by itself, give up on it. |
    | `too_long` | Raise `MAX_EVENT_LENGTH`, or give up on it. |
    | `camera_held` | [Decide about the camera](add-or-ignore-a-camera.md). |
 
