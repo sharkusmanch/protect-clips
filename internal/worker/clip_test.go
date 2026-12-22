@@ -208,6 +208,81 @@ func TestLowResIsFinalWithoutProtect(t *testing.T) {
 	r.want("lowres_total", value(r.m.LowRes.WithLabelValues("Yard")), 1)
 }
 
+// Protect can leave out a camera's resolution, or the camera.
+func TestLowResWithUnknownResolution(t *testing.T) {
+	size := func(r *rig, w, h int) {
+		for i := range r.cameras {
+			r.cameras[i].Width, r.cameras[i].Height = w, h
+		}
+	}
+	t.Run("from the start", func(t *testing.T) {
+		r := newRig(t)
+		size(r, 0, 0)
+		r.add("a", minute, length)
+		r.footage = lowThenFull(1)
+		r.run(30 * time.Second)
+		r.want("marked", strings.Contains(r.puts[0], "lowres"), true)
+		r.run(5 * minute)
+		r.want("uploads", len(r.puts), 2)
+		r.want("marked", strings.Contains(r.puts[1], "lowres"), false)
+	})
+	t.Run("for a while", func(t *testing.T) {
+		r := newRig(t)
+		size(r, 3840, 2160)
+		r.run(minute)
+		size(r, 0, 0)
+		r.run(11 * minute)
+		r.add("a", minute, length)
+		r.run(minute)
+		r.want("1920x1080 of a 3840x2160 camera is marked", strings.Contains(r.puts[0], "lowres"), true)
+	})
+	t.Run("camera not listed", func(t *testing.T) {
+		r := newRig(t)
+		r.cameras = r.cameras[1:]
+		r.add("a", minute, length)
+		r.footage = lowThenFull(1000)
+		r.run(30 * time.Second)
+		r.want("marked", strings.Contains(r.puts[0], "lowres"), true)
+	})
+}
+
+func TestAcceptOfAClipSavedInLowRes(t *testing.T) {
+	r := newRig(t)
+	r.add("a", minute, length)
+	r.footage = lowThenFull(1)
+	r.run(30 * time.Second)
+	if err := r.w.Accept(t.Context(), "a", "x"); err == nil || !strings.Contains(err.Error(), "saved") {
+		t.Errorf("error = %v", err)
+	}
+	r.want("lost", len(r.lost), 0)
+	r.run(minute)
+	r.want("uploads", len(r.puts), 2)
+}
+
+func TestLowResCopyDisappears(t *testing.T) {
+	r := newRig(t)
+	r.add("a", minute, length)
+	r.footage = lowThenFull(1000)
+	r.run(10 * hour)
+	delete(r.files, r.puts[0])
+	r.run(hour + minute)
+	r.want("uploads", len(r.puts), 2)
+	r.want("files", len(r.files), 1)
+	r.want("age", value(r.m.OldestMissingAge.WithLabelValues("Yard")), 0)
+}
+
+// What is not in the archive at all comes before what may get better.
+func TestUnsavedGoesBeforeLowRes(t *testing.T) {
+	r := newRig(t)
+	for i := range 40 {
+		r.add(fmt.Sprintf("low%02d", i), time.Duration(i+1)*minute, length)
+	}
+	r.footage = lowThenFull(1000)
+	r.run(3 * minute) // the first ones are due again long before the last one had its turn
+	r.want("enough to be in doubt", len(r.exports) > 20, true)
+	r.want("uploads", len(r.puts), len(r.exports))
+}
+
 func TestShortAndLowRes(t *testing.T) {
 	r := newRig(t)
 	r.add("a", minute, length)

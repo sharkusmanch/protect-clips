@@ -21,12 +21,14 @@ const (
 	shortWait      = 20 * time.Minute // how long to wait for the rest of the footage
 	shortTries     = 5                // and how often to look, as Protect may be away in the meantime
 	lowResFinal    = 24 * time.Hour   // Protect has nothing better than low resolution for an event this old
+	leastPixels    = 1280 * 720       // of a camera whose resolution Protect does not tell
 	maxPause       = time.Hour        // between attempts
 	maxUploadPause = 15 * time.Minute // between any uploads, while the archive refuses them
 )
 
 // next returns the clip to try now, or nil. That is the newest one. After a failure it is the one that has
-// waited longest for its turn instead, so that a few bad clips cannot hold up all the others.
+// waited longest for its turn instead, so that a few bad clips cannot hold up all the others. Those that are
+// saved in low resolution come last.
 func (w *Worker) next() *clip {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -40,6 +42,11 @@ func (w *Worker) next() *clip {
 }
 
 func (w *Worker) before(a, b *clip) bool {
+	savedA, _ := w.copies(a.event)
+	savedB, _ := w.copies(b.event)
+	if savedA != savedB {
+		return savedB
+	}
 	if w.failed && !a.nextTry.Equal(b.nextTry) {
 		return a.nextTry.Before(b.nextTry)
 	}
@@ -97,6 +104,9 @@ func (w *Worker) save(ctx context.Context, c *clip) {
 	w.mu.Lock()
 	pixels := w.cameras[e.CameraID].pixels
 	w.mu.Unlock()
+	if pixels == 0 {
+		pixels = leastPixels
+	}
 	name.LowRes = info.Width*info.Height*10 < pixels*9
 
 	if d := w.opt.Policy.Decide(e); d != event.Want {
@@ -314,6 +324,10 @@ func (w *Worker) giveUp(ctx context.Context, id, reason string) error {
 	if c.reason == metrics.CameraHeld {
 		w.mu.Unlock()
 		return fmt.Errorf("event %s is from a camera that is neither approved nor ignored: decide about the camera", id)
+	}
+	if saved, _ := w.copies(c.event); saved {
+		w.mu.Unlock()
+		return fmt.Errorf("event %s is saved in low resolution: there is nothing to give up", id)
 	}
 	n := w.nameOf(c.event)
 	w.mu.Unlock()

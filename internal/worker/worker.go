@@ -385,13 +385,16 @@ func (w *Worker) copies(e event.Event) (saved, lowRes bool) {
 	return saved, lowRes
 }
 
-// settle removes the events that need no further work from the missing ones.
+// settle removes the events that need no further work from the missing ones. A clip that was saved in low
+// resolution and is gone from the archive is as urgent as a new one.
 func (w *Worker) settle() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, c := range w.missing {
 		if w.has(c.event) {
 			w.done(c.event)
+		} else if saved, _ := w.copies(c.event); !saved && c.lowRes > 0 {
+			c.lowRes, c.nextTry = 0, time.Time{}
 		}
 	}
 }
@@ -502,6 +505,9 @@ func (w *Worker) readCameras(ctx context.Context) error {
 	cameras, states := map[string]camera{}, map[string]int{"approved": 0, "excluded": 0, "held": 0, "missing": 0}
 	for _, c := range list {
 		v := camera{name: clipname.Folder(c.Name), state: "held", pixels: c.Width * c.Height}
+		if v.pixels == 0 {
+			v.pixels = w.cameras[c.ID].pixels // what it had
+		}
 		if c.Name == "" {
 			v.name = clipname.Folder(c.ID)
 		}
