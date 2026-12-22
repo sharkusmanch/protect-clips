@@ -33,7 +33,7 @@ func serve(t *testing.T, r Rclone, protocol, folder string, args ...string) stri
 	}
 	addr := l.Addr().String()
 	l.Close()
-	cmd := exec.CommandContext(t.Context(), r.Bin, append([]string{"serve", protocol, folder, "--addr", addr, "--config", os.DevNull, "--dir-cache-time", "0s"}, args...)...)
+	cmd := exec.CommandContext(t.Context(), r.Bin, append([]string{"serve", protocol, folder, "--addr", addr, "--config", os.DevNull}, args...)...)
 	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "XDG_CACHE_HOME="+t.TempDir())
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
