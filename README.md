@@ -25,6 +25,7 @@ its checks treat an answer that makes no sense as a failure, not as "nothing to 
 - [Add or ignore a camera](docs/how-to/add-or-ignore-a-camera.md)
 - [Alert on missing clips](docs/how-to/alert-on-missing-clips.md)
 - [Deal with a missing clip](docs/how-to/deal-with-a-missing-clip.md)
+- [Delete old clips](docs/how-to/delete-old-clips.md)
 - [Renew the certificate fingerprint](docs/how-to/renew-the-certificate-fingerprint.md)
 - [Release a version](docs/how-to/release-a-version.md)
 

@@ -98,7 +98,7 @@ func (a app) build(m *metrics.Metrics) (p parts, cleanup func(), err error) {
 	}
 	client, err := protect.New(protect.Config{
 		BaseURL: cfg.URL, Username: cfg.Username, Password: cfg.Password, CertSHA256: cfg.CertSHA256,
-		OnRequest: func(endpoint string, code int) { m.ProtectRequests.WithLabelValues(endpoint, fmt.Sprint(code)).Inc() },
+		OnRequest: func(call string, code int) { m.ProtectRequests.WithLabelValues(call, fmt.Sprint(code)).Inc() },
 	})
 	if err != nil {
 		return p, nil, err
@@ -149,6 +149,10 @@ func (a app) serve(ctx context.Context) error {
 	defer cleanup()
 	opt := worker.DefaultOptions()
 	opt.Policy, opt.MaxLength = p.policy, p.cfg.MaxEventLength
+	opt.Purge, opt.KeepDays = p.cfg.Purge, p.cfg.RetentionDays
+	if p.cfg.RcloneLegacyRoot != "" {
+		opt.Legacy = archive.Rclone{Bin: p.store.Bin, Config: p.store.Config, Root: p.cfg.RcloneLegacyRoot}
+	}
 	if a.tune != nil {
 		a.tune(&opt)
 	}
@@ -170,7 +174,8 @@ func (a app) serve(ctx context.Context) error {
 			stop()
 		}()
 	}
-	log.Info("started", "version", version, "cameras", len(p.cfg.Cameras), "ignored_cameras", len(p.cfg.IgnoreCameras))
+	log.Info("started", "version", version, "cameras", len(p.cfg.Cameras), "ignored_cameras", len(p.cfg.IgnoreCameras),
+		"purge", p.cfg.Purge, "retention_days", p.cfg.RetentionDays)
 	_ = w.Run(ctx) // it only ever ends with the context
 	select {
 	case err := <-failed:

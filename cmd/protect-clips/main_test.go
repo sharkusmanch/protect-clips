@@ -190,6 +190,49 @@ func httpGet(addr, path string) string {
 	return string(body)
 }
 
+// Old clips in both archives are deleted, by the real rclone.
+func TestServicePurges(t *testing.T) {
+	c := newConsole(t)
+	f := setup(t, c)
+	c.add("wanted", yard, time.Minute)
+	older := filepath.Join(filepath.Dir(f.root), "older")
+	f.vars["PURGE"], f.vars["RETENTION_DAYS"], f.vars["RCLONE_LEGACY_ROOT"] = "on", "100", "clips:/older"
+	today := time.Now().UTC().Format(time.DateOnly)
+	gone := []string{filepath.Join(f.root, "Yard/2020-01-01/2020-01-01T00-00-00Z 15s motion [ancient].mp4"), filepath.Join(older, "Yard/2020-01-01/a b.mp4")}
+	stays := []string{filepath.Join(f.root, "Yard/2020-01-01/notes.txt"), filepath.Join(older, "Yard", today, "a.mp4"), filepath.Join(older, "2020-01-01/a.mp4")}
+	for _, p := range append(gone, stays...) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	code := make(chan int, 1)
+	go func() { code <- f.app.run(ctx, nil) }()
+	eventually(t, "purged", func() bool {
+		m := httpGet(f.app.public, "/metrics")
+		return strings.Contains(m, `protect_clips_purged_total{folder="new"} 1`) && strings.Contains(m, `protect_clips_purged_total{folder="old"} 1`) &&
+			strings.Contains(m, `protect_clips_archive_files{folder="old"} 2`) && strings.Contains(m, `protect_clips_verified_total{camera="Yard"} 1`)
+	})
+	stop()
+	if got := <-code; got != 0 {
+		t.Errorf("exit code %d: %s", got, f.err)
+	}
+	for _, p := range gone {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", p, err)
+		}
+	}
+	for _, p := range stays {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+}
+
 // The whole program: a fake console, the real rclone and the real ports.
 func TestService(t *testing.T) {
 	c := newConsole(t)
@@ -224,7 +267,7 @@ func TestService(t *testing.T) {
 			strings.Contains(m, `protect_clips_events_excluded_total{reason="detection_type"} 2`) &&
 			strings.Contains(m, `protect_clips_events_excluded_total{reason="event_type"} 1`) &&
 			!strings.Contains(m, "protect_clips_unknown_type_total") &&
-			strings.Contains(m, `protect_clips_protect_requests_total{code="404",endpoint="export"} 1`) &&
+			strings.Contains(m, `protect_clips_protect_requests_total{call="export",code="404"} 1`) &&
 			strings.Contains(m, `protect_clips_verified_total{camera="Yard"} 1`)
 	})
 	if got := httpGet(f.app.public, "/livez"); got != "ok\n" {

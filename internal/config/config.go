@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,7 +22,14 @@ type Config struct {
 	RcloneRoot         string // the archive's folder, such as remote:/clips
 	RcloneConfigSource string // may be read-only
 	MaxEventLength     time.Duration
+
+	Purge            string // "off", "dry-run" or "on"
+	RetentionDays    int
+	RcloneLegacyRoot string // an older archive to purge as well; may be empty
 }
+
+// The full check looks back 31 days. With less than that, it would save a purged clip again.
+const minRetention, maxRetention = 32, 36500
 
 // maxEventLength keeps events well inside the 6 hours the fast check looks back, and a clip inside
 // the 5 minutes an export may take.
@@ -64,6 +73,8 @@ func Load(getenv func(string) string) (Config, error) {
 		CertSHA256: strings.TrimSpace(required("UFP_CERT_SHA256")),
 		Cameras:    ids("CAMERAS"), IgnoreCameras: ids("IGNORE_CAMERAS"),
 		RcloneRoot:         strings.TrimSpace(required("RCLONE_ROOT")),
+		RcloneLegacyRoot:   strings.TrimSpace(getenv("RCLONE_LEGACY_ROOT")),
+		Purge:              or("PURGE", "off"),
 		RcloneConfigSource: or("RCLONE_CONFIG_SOURCE", "/etc/rclone/rclone.conf"),
 	}
 	if addr := strings.TrimSpace(required("UFP_ADDRESS")); addr != "" {
@@ -81,10 +92,27 @@ func Load(getenv func(string) string) (Config, error) {
 			fail("IGNORE_CAMERAS", "%s is in CAMERAS too", id)
 		}
 	}
-	if _, folder, _ := strings.Cut(":"+c.RcloneRoot, ":"); c.RcloneRoot != "" && strings.Trim(folder[strings.LastIndex(folder, ":")+1:], "/") == "" {
+	remote, folder := split(c.RcloneRoot)
+	if c.RcloneRoot != "" && folder == "/" {
 		fail("RCLONE_ROOT", "must be a folder, not a whole remote")
 	}
+	if c.RcloneLegacyRoot != "" {
+		switch r, f := split(c.RcloneLegacyRoot); {
+		case f == "/":
+			fail("RCLONE_LEGACY_ROOT", "must be a folder, not a whole remote")
+		case r == remote && (strings.HasPrefix(f+"/", folder+"/") || strings.HasPrefix(folder+"/", f+"/")):
+			fail("RCLONE_LEGACY_ROOT", "must be outside RCLONE_ROOT, and the other way round")
+		}
+	}
+	switch c.Purge {
+	case "off", "dry-run", "on":
+	default:
+		fail("PURGE", "must be off, dry-run or on")
+	}
 	var err error
+	if c.RetentionDays, err = strconv.Atoi(or("RETENTION_DAYS", "365")); err != nil || c.RetentionDays < minRetention || c.RetentionDays > maxRetention {
+		fail("RETENTION_DAYS", "must be a number of days from %d to %d", minRetention, maxRetention)
+	}
 	if c.MaxEventLength, err = time.ParseDuration(or("MAX_EVENT_LENGTH", "15m")); err != nil || c.MaxEventLength <= 0 || c.MaxEventLength > maxEventLength {
 		fail("MAX_EVENT_LENGTH", "must be a duration such as 15m, up to %v", maxEventLength)
 	}
@@ -92,6 +120,12 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 	return c, nil
+}
+
+// split splits an rclone path into its remote and a folder that starts with a slash.
+func split(root string) (remote, folder string) {
+	i := strings.LastIndex(root, ":") + 1
+	return root[:i], path.Clean("/" + root[i:])
 }
 
 func consoleURL(addr string) (string, error) {

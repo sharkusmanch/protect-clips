@@ -7,11 +7,11 @@ current state. `camera` is the camera's folder name in the archive. Excluded cam
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `last_success_timestamp_seconds` | gauge | `check` | When each check last succeeded, 0 if not since the start. `fast`, `full` or `listing` |
+| `last_success_timestamp_seconds` | gauge | `check` | When each check last succeeded, 0 if not since the start. `fast`, `full`, `listing` or, unless it is off, `purge` |
 | `check_duration_seconds` | gauge | `check` | How long its last run took |
 | `protect_up` | gauge | | 1 if the last call to Protect worked |
 | `archive_up` | gauge | | 1 if the last call to the archive's remote worked |
-| `protect_requests_total` | counter | `endpoint`, `code` | Requests to Protect. Code 0 means no answer |
+| `protect_requests_total` | counter | `call`, `code` | Requests to Protect. Code 0 means no answer |
 | `certificate_match` | gauge | | 0 after Protect presented another certificate |
 | `certificate_expiry_timestamp_seconds` | gauge | | When the pinned certificate expires |
 
@@ -29,8 +29,8 @@ Reasons: `waiting`, `download`, `short`, `upload`, `verify`, `too_long`, `never_
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `events_seen_total` | counter | `camera`, `type` | Wanted events that ended |
-| `events_excluded_total` | counter | `reason` | Events left out on purpose: `camera`, `event_type` or `detection_type`. Also `no_camera`: footage that names no camera, which fails the check |
+| `events_seen_total` | counter | `camera`, `type` | Wanted events that ended and were not in the archive yet |
+| `events_excluded_total` | counter | `reason` | Events left out on purpose, those of the last 31 days again after a restart: `camera`, `event_type` or `detection_type`. Also `no_camera`: footage that names no camera, which fails the check |
 | `downloaded_total` | counter | `camera` | Clips downloaded |
 | `uploaded_total` | counter | `camera` | Clips uploaded |
 | `verified_total` | counter | `camera` | Clips that passed every check |
@@ -68,9 +68,9 @@ Reasons: `waiting`, `download`, `short`, `upload`, `verify`, `too_long`, `never_
 | `cameras` | gauge | `state` | Cameras Protect lists: `approved`, `excluded`, `held`. Also `missing`: approved, but not listed |
 | `last_event_timestamp_seconds` | gauge | `camera` | End of the newest wanted event |
 | `last_verified_timestamp_seconds` | gauge | `camera` | End of the newest event with a verified clip |
-| `archive_files` | gauge | `folder` | Files in the archive. `folder` is `new` |
+| `archive_files` | gauge | `folder` | Files in the archive. `folder` is `new`, or `old` for the one in [`RCLONE_LEGACY_ROOT`](settings.md) |
 | `archive_bytes` | gauge | `folder` | Their size |
 | `archive_oldest_timestamp_seconds` | gauge | `folder` | Start of the oldest event in the archive |
-| `purged_total` | counter | `folder` | Clips deleted because of their age. Always 0 for now: nothing is deleted yet |
+| `purged_total` | counter | `folder` | Files deleted because of their age |
 
 The usual `go_*` and `process_*` metrics are there too.

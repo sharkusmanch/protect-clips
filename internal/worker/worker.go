@@ -55,6 +55,11 @@ type Options struct {
 	FullDays    int
 	ListEvery   time.Duration
 	ExportEvery time.Duration // the rate limit
+	Purge       string        // what to do with clips older than KeepDays: PurgeOff, PurgeDryRun or PurgeOn
+	KeepDays    int
+	PurgeEvery  time.Duration
+	PurgeMax    int    // deletions per purge
+	Legacy      Legacy // an older archive to purge as well; may be nil
 	TempDir     string
 	Now         func() time.Time
 	Sleep       func(context.Context, time.Duration) error
@@ -67,6 +72,7 @@ func DefaultOptions() Options {
 		FastEvery: time.Minute, FastWindow: 6 * time.Hour,
 		FullEvery: 6 * time.Hour, FullDays: 31,
 		ListEvery: time.Hour, ExportEvery: 6 * time.Second,
+		Purge: PurgeOff, KeepDays: 365, PurgeEvery: 24 * time.Hour, PurgeMax: 500,
 		TempDir: os.TempDir(), Now: time.Now, Sleep: sleep,
 	}
 }
@@ -135,13 +141,15 @@ type Worker struct {
 	opt   Options
 
 	// Used only by Run.
-	nextList, nextCameras, nextFast, nextFull, nextClean, nextExport time.Time
+	nextList, nextCameras, nextFast, nextFull, nextClean, nextExport, nextPurge time.Time
 
-	protectOK   bool // the last event query worked
-	archiveOK   bool // the last call to the archive worked
-	failed      bool // the last attempt to save a clip failed
-	fullFails   int  // full checks that failed in a row
-	uploadFails int  // uploads that failed in a row
+	protectOK   bool     // the last event query worked
+	archiveOK   bool     // the last call to the archive worked
+	listOK      bool     // the last listing was accepted
+	victims     []victim // what the running purge has yet to delete
+	failed      bool     // the last attempt to save a clip failed
+	fullFails   int      // full checks that failed in a row
+	uploadFails int      // uploads that failed in a row
 	counted     map[string]counted
 
 	mu      sync.Mutex // guards the rest, which only Run and Accept change
@@ -177,6 +185,7 @@ func New(src Source, store Store, m *metrics.Metrics, heart *web.Heart, log *slo
 		counted: map[string]counted{}, labels: map[string]*label{}, missing: map[string]*clip{},
 		saved: map[string]map[string]file{},
 	}
+	w.addPurgeSeries()
 	w.beat()
 	return w
 }
@@ -209,7 +218,7 @@ func (w *Worker) round(ctx context.Context) {
 	defer w.publish()
 	if w.due(w.nextList) {
 		w.nextList = w.opt.Now().Add(retryEvery)
-		if w.check(ctx, "listing", w.list) {
+		if w.listOK = w.check(ctx, "listing", w.list); w.listOK {
 			w.nextList = w.opt.Now().Add(w.opt.ListEvery)
 		}
 	}
@@ -241,6 +250,9 @@ func (w *Worker) round(ctx context.Context) {
 			w.save(ctx, c)
 		}
 	}
+	if w.canPurge() {
+		w.purge(ctx)
+	}
 }
 
 func (w *Worker) due(t time.Time) bool { return !w.opt.Now().Before(t) }
@@ -262,6 +274,12 @@ func (w *Worker) idle() time.Duration {
 		if w.protectOK {
 			earlier(w.nextFull)
 		}
+	}
+	if w.canPurge() {
+		if len(w.victims) > 0 {
+			return 0
+		}
+		earlier(w.nextPurge)
 	}
 	if w.canSave() {
 		w.mu.Lock()
@@ -527,7 +545,9 @@ func (w *Worker) observe(events []event.Event) error {
 			continue // a later check will see it again
 		}
 		if ended {
-			w.count(e, d)
+			if !w.has(e) {
+				w.count(e, d)
+			}
 			if d == event.Want {
 				l := w.label(w.name(e.CameraID))
 				l.lastEvent = max(l.lastEvent, e.EndMS)

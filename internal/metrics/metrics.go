@@ -52,7 +52,7 @@ type Metrics struct {
 	CheckDuration     *prometheus.GaugeVec // check
 	ProtectUp         prometheus.Gauge
 	ArchiveUp         prometheus.Gauge
-	ProtectRequests   *prometheus.CounterVec // endpoint, code
+	ProtectRequests   *prometheus.CounterVec // call, code
 	CertificateMatch  prometheus.Gauge
 	CertificateExpiry prometheus.Gauge
 
@@ -121,7 +121,7 @@ func New() *Metrics {
 		CheckDuration:     gauges("check_duration_seconds", "How long the last run of each check took.", "check"),
 		ProtectUp:         gauge("protect_up", "Whether the last call to Protect worked."),
 		ArchiveUp:         gauge("archive_up", "Whether the last call to the archive's remote worked."),
-		ProtectRequests:   counters("protect_requests_total", "Requests to Protect by HTTP status; code 0 means no answer.", "endpoint", "code"),
+		ProtectRequests:   counters("protect_requests_total", "Requests to Protect by HTTP status; code 0 means no answer.", "call", "code"),
 		CertificateMatch:  gauge("certificate_match", "0 when Protect presented a certificate other than the pinned one."),
 		CertificateExpiry: gauge("certificate_expiry_timestamp_seconds", "When Protect's certificate expires."),
 
@@ -129,7 +129,7 @@ func New() *Metrics {
 		OldestMissingAge: gauges("oldest_missing_age_seconds", "Age of the oldest missing clip, without too_long, never_ended and camera_held.", "camera"),
 		Lost:             gauges("lost", "Events recorded in the archive as impossible to save.", "camera"),
 
-		EventsSeen:      counters("events_seen_total", "Wanted events that ended.", "camera", "type"),
+		EventsSeen:      counters("events_seen_total", "Wanted events that ended and were not in the archive yet.", "camera", "type"),
 		EventsExcluded:  counters("events_excluded_total", "Events left out on purpose.", "reason"),
 		Downloaded:      counters("downloaded_total", "Clips downloaded from Protect.", "camera"),
 		Uploaded:        counters("uploaded_total", "Clips uploaded to the archive.", "camera"),

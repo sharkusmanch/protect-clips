@@ -14,6 +14,9 @@ once.
 | `RCLONE_ROOT` | yes | | The archive's folder on any rclone remote, such as `remote:/clips`. A path without a remote is a local folder. A whole remote is refused |
 | `RCLONE_CONFIG_SOURCE` | no | `/etc/rclone/rclone.conf` | rclone's configuration. It is copied, so it may be read-only. Changes that rclone makes to it are lost with a restart |
 | `MAX_EVENT_LENGTH` | no | `15m` | Longer events are reported, not fetched. At most `1h`, but see the [timeouts](limits.md) |
+| `PURGE` | no | `off` | What to do once a day with clips older than `RETENTION_DAYS`: `off`, `dry-run` (only log them) or `on` ([how to](../how-to/delete-old-clips.md)) |
+| `RETENTION_DAYS` | no | `365` | From 32 to 36500 |
+| `RCLONE_LEGACY_ROOT` | no | none | The folder of an older archive to purge as well. Its files must be named `camera/YYYY-MM-DD/file`. It must be outside `RCLONE_ROOT` |
 
 A camera ID is 24 lower-case hex characters, or a UUID. Separate several with commas, semicolons, spaces or new lines.
 

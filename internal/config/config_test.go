@@ -32,7 +32,8 @@ func TestDefaults(t *testing.T) {
 	}
 	if c.URL != "https://192.0.2.1" || c.Username != "user" || c.Password != "hunter2 secret" || c.CertSHA256 != strings.Repeat("ab", 32) ||
 		c.RcloneRoot != "remote:/clips" || c.RcloneConfigSource != "/etc/rclone/rclone.conf" || c.MaxEventLength != 15*time.Minute ||
-		fmt.Sprint(c.Cameras) != "map["+idA+":true]" || len(c.IgnoreCameras) != 0 {
+		fmt.Sprint(c.Cameras) != "map["+idA+":true]" || len(c.IgnoreCameras) != 0 ||
+		c.Purge != "off" || c.RetentionDays != 365 || c.RcloneLegacyRoot != "" {
 		t.Errorf("config = %+v", c)
 	}
 }
@@ -41,6 +42,33 @@ func TestOverrides(t *testing.T) {
 	c, err := Load(env(map[string]string{"RCLONE_CONFIG_SOURCE": "/x", "MAX_EVENT_LENGTH": "20m", "UFP_ADDRESS": " https://udm.example:8443/ "}))
 	if err != nil || c.RcloneConfigSource != "/x" || c.MaxEventLength != 20*time.Minute || c.URL != "https://udm.example:8443" {
 		t.Errorf("config = %+v, %v", c, err)
+	}
+}
+
+func TestPurgeSettings(t *testing.T) {
+	for _, mode := range []string{"off", "dry-run", "on"} {
+		c, err := Load(env(map[string]string{"PURGE": mode, "RETENTION_DAYS": "32", "RCLONE_LEGACY_ROOT": " remote:/old "}))
+		if err != nil || c.Purge != mode || c.RetentionDays != 32 || c.RcloneLegacyRoot != "remote:/old" {
+			t.Errorf("config = %+v, %v", c, err)
+		}
+	}
+}
+
+// One archive inside the other would be purged by the other's rule.
+func TestArchivesMustNotOverlap(t *testing.T) {
+	for _, tt := range []struct {
+		root, legacy string
+		ok           bool
+	}{
+		{"remote:/clips", "remote:/clips", false}, {"remote:/clips", "remote:clips/", false}, {"remote:/clips", "remote:/clips//", false},
+		{"remote:/clips", "remote:/clips/old", false}, {"remote:/clips/new", "remote:/clips", false}, {"/data/clips", "/data", false},
+		{"remote:/a/../clips", "remote:/clips", false},
+		{"remote:/clips", "remote:/clips-old", true}, {"remote:/clips", "other:/clips", true}, {"remote:/clips", "/clips", true},
+	} {
+		_, err := Load(env(map[string]string{"RCLONE_ROOT": tt.root, "RCLONE_LEGACY_ROOT": tt.legacy}))
+		if (err == nil) != tt.ok || err != nil && !strings.Contains(err.Error(), "RCLONE_LEGACY_ROOT") {
+			t.Errorf("%s and %s: %v", tt.root, tt.legacy, err)
+		}
 	}
 }
 
@@ -82,6 +110,9 @@ func TestLoadRejects(t *testing.T) {
 		{"RCLONE_ROOT", ""}, {"RCLONE_ROOT", "remote:"}, {"RCLONE_ROOT", "remote:/"}, {"RCLONE_ROOT", "/"},
 		{"CAMERAS", ""}, {"CAMERAS", " , "}, {"CAMERAS", "Yard"}, {"CAMERAS", idA + "," + idB[1:]}, {"CAMERAS", idA + idB}, {"CAMERAS", strings.ToUpper(idA)},
 		{"IGNORE_CAMERAS", "Yard"}, {"IGNORE_CAMERAS", idA},
+		{"PURGE", "yes"}, {"PURGE", "ON"}, {"PURGE", "true"},
+		{"RETENTION_DAYS", "31"}, {"RETENTION_DAYS", "0"}, {"RETENTION_DAYS", "-365"}, {"RETENTION_DAYS", "1y"}, {"RETENTION_DAYS", "36501"},
+		{"RCLONE_LEGACY_ROOT", "remote:"}, {"RCLONE_LEGACY_ROOT", "remote:/"}, {"RCLONE_LEGACY_ROOT", "/"},
 		{"MAX_EVENT_LENGTH", "15"}, {"MAX_EVENT_LENGTH", "-1m"}, {"MAX_EVENT_LENGTH", "2h"},
 	} {
 		_, err := Load(env(map[string]string{tt.name: tt.value}))

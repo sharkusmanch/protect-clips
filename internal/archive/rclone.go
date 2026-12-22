@@ -133,7 +133,7 @@ func (r Rclone) PutLost(ctx context.Context, n clipname.Name, reason string) err
 
 // Delete deletes one file. p is a path as returned by List.
 func (r Rclone) Delete(ctx context.Context, p string) error {
-	if p == "." || !filepath.IsLocal(p) {
+	if p == "." || p != path.Clean(p) || !filepath.IsLocal(p) {
 		return fmt.Errorf("refusing to delete %q", p)
 	}
 	_, err := r.run(ctx, quickTimeout, "deletefile", r.at(p))

@@ -77,6 +77,18 @@ type rig struct {
 	lostErr  error
 	delErr   error
 	cleanErr error
+
+	delErrFor func(path string) error // for both archives
+	delTakes  time.Duration
+
+	// older archive
+	legacy        map[string]archive.File
+	legacyErr     error
+	legacyLists   int
+	legacyDeletes []string
+
+	clockOff time.Duration // the console's clock minus ours
+	noClock  bool
 }
 
 func newRig(t *testing.T) *rig {
@@ -90,7 +102,7 @@ func newRig(t *testing.T) *rig {
 	}
 	r := &rig{
 		t: t, now: start, log: &bytes.Buffer{}, m: metrics.New(), at: map[time.Time]func(){},
-		files: map[string]archive.File{}, lost: map[string]string{},
+		files: map[string]archive.File{}, lost: map[string]string{}, legacy: map[string]archive.File{},
 		cameras: []protect.Camera{
 			{ID: "yard", Name: "Yard", Width: 1920, Height: 1080},
 			{ID: "bed", Name: "Bedroom", Width: 1920, Height: 1080},
@@ -221,7 +233,12 @@ func (r *rig) Export(ctx context.Context, camera string, startMS, endMS int64, w
 	return int64(n), errors.Join(err, werr, ctx.Err())
 }
 
-func (r *rig) ServerTime() time.Time        { return r.now }
+func (r *rig) ServerTime() time.Time {
+	if r.noClock {
+		return time.Time{}
+	}
+	return r.now.Add(r.clockOff)
+}
 func (r *rig) CertificateExpiry() time.Time { return r.certExpiry }
 
 // store is the archive side of the rig.
@@ -269,6 +286,12 @@ func (s store) Delete(_ context.Context, path string) error {
 	if s.delErr != nil {
 		return s.delErr
 	}
+	if s.delErrFor != nil {
+		if err := s.delErrFor(path); err != nil {
+			return err
+		}
+	}
+	s.spend(s.delTakes)
 	s.deletes = append(s.deletes, path)
 	delete(s.files, path)
 	return nil
@@ -282,6 +305,28 @@ func (s store) CleanIncoming(_ context.Context, age time.Duration) error {
 	if s.cleanErr != nil {
 		return s.cleanErr
 	}
+	return nil
+}
+
+// legacyStore is an older archive that is only read and purged.
+type legacyStore struct{ *rig }
+
+func (s legacyStore) List(context.Context) ([]archive.File, error) {
+	s.legacyLists++
+	if s.legacyErr != nil {
+		return nil, s.legacyErr
+	}
+	return slices.Collect(maps.Values(s.legacy)), nil
+}
+
+func (s legacyStore) Delete(_ context.Context, path string) error {
+	if s.delErrFor != nil {
+		if err := s.delErrFor(path); err != nil {
+			return err
+		}
+	}
+	s.legacyDeletes = append(s.legacyDeletes, path)
+	delete(s.legacy, path)
 	return nil
 }
 

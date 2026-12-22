@@ -213,7 +213,7 @@ func TestDelete(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"", ".", "../keep.mp4", "a/../../keep.mp4", "/keep.mp4", "Yard 🐶"} {
+	for _, p := range []string{"", ".", "../keep.mp4", "a/../../keep.mp4", "/keep.mp4", "Yard 🐶", "./" + clip().Path(), "Yard/../" + clip().Path()} {
 		if err := r.Delete(t.Context(), p); err == nil {
 			t.Errorf("Delete(%q) should fail", p)
 		}
