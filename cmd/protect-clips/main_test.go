@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -192,11 +193,27 @@ func httpGet(addr, path string) string {
 
 // Old clips in both archives are deleted, by the real rclone.
 func TestServicePurges(t *testing.T) {
+	for mode, done := range map[string]func(metrics, log string) bool{
+		"on": func(m, _ string) bool {
+			return purged(m) && strings.Contains(m, `protect_clips_archive_files{folder="old"} 3`)
+		},
+		"dry-run": func(m, _ string) bool { return purged(m) },
+		"off":     func(m, _ string) bool { return strings.Contains(m, `protect_clips_archive_files{folder="old"} 4`) },
+	} {
+		t.Run(mode, func(t *testing.T) { servicePurges(t, mode, done) })
+	}
+}
+
+func purged(metrics string) bool {
+	return strings.Contains(metrics, `{check="purge"}`) && !strings.Contains(metrics, `{check="purge"} 0`)
+}
+
+func servicePurges(t *testing.T, mode string, done func(metrics, log string) bool) {
 	c := newConsole(t)
 	f := setup(t, c)
 	c.add("wanted", yard, time.Minute)
 	older := filepath.Join(filepath.Dir(f.root), "older")
-	f.vars["PURGE"], f.vars["RETENTION_DAYS"], f.vars["RCLONE_LEGACY_ROOT"] = "on", "1000", "clips:/older"
+	f.vars["PURGE"], f.vars["RETENTION_DAYS"], f.vars["RCLONE_LEGACY_ROOT"] = mode, "1000", "clips:/older"
 	f.vars["TZ"] = "Asia/Kolkata"
 	today, before := time.Now().UTC().Format(time.DateOnly), time.Now().AddDate(0, 0, -900).UTC().Format(time.DateOnly)
 	gone := []string{filepath.Join(f.root, "Yard/2020-01-01/2020-01-01T00-00-00Z 15s motion [ancient].mp4"), filepath.Join(older, "Yard/2020-01-01/a b.mp4")}
@@ -215,16 +232,24 @@ func TestServicePurges(t *testing.T) {
 	go func() { code <- f.app.run(ctx, nil) }()
 	eventually(t, "purged", func() bool {
 		m := httpGet(f.app.public, "/metrics")
-		done := strings.Contains(m, `{check="purge"}`) && !strings.Contains(m, `{check="purge"} 0`)
-		return done && strings.Contains(m, `protect_clips_purged_total{folder="new"} 1`) && strings.Contains(m, `protect_clips_purged_total{folder="old"} 1`) &&
-			strings.Contains(m, `protect_clips_archive_files{folder="old"} 3`) && strings.Contains(m, `protect_clips_verified_total{camera="Yard"} 1`)
+		return done(m, f.err.String()) && strings.Contains(m, `protect_clips_verified_total{camera="Yard"} 1`)
 	})
+	// Another round, in which a wrong mode would delete.
+	time.Sleep(200 * time.Millisecond)
+	m := httpGet(f.app.public, "/metrics")
+	if n := map[string]string{"on": "1", "dry-run": "0", "off": "0"}[mode]; !strings.Contains(m, `protect_clips_purged_total{folder="new"} `+n) ||
+		!strings.Contains(m, `protect_clips_purged_total{folder="old"} `+n) {
+		t.Errorf("not %s of each are deleted: %s", n, f.err)
+	}
 	stop()
 	if got := <-code; got != 0 {
 		t.Errorf("exit code %d: %s", got, f.err)
 	}
 	if saved, _ := filepath.Glob(filepath.Join(f.root, "Yard/*/*+0530 15s motion [[]wanted].mp4")); len(saved) != 1 {
 		t.Errorf("the name has no local time: %v", f.clips(t))
+	}
+	if mode != "on" {
+		gone, stays = nil, append(gone, stays...)
 	}
 	for _, p := range gone {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -349,6 +374,37 @@ func TestCheckChangesNothing(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(os.TempDir()); len(left) != 0 {
 		t.Errorf("temporary files left: %v", left)
+	}
+}
+
+func TestCheckShowsTheOlderArchive(t *testing.T) {
+	c := newConsole(t)
+	f := setup(t, c)
+	c.add("wanted", yard, time.Hour)
+	older := filepath.Join(filepath.Dir(f.root), "older")
+	f.vars["RCLONE_LEGACY_ROOT"] = "clips:/older"
+	for _, p := range []string{f.root, older} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p string) {
+		p = filepath.Join(older, p)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte("x"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("clips/Yard/2025-01-01/a.mp4")
+	if got := f.run(t, "check"); got != 1 || !strings.Contains(f.err.String(), "RCLONE_LEGACY_ROOT") {
+		t.Errorf("a folder without camera/YYYY-MM-DD/file: check = %d, %s", got, f.err)
+	}
+	write("Yard/2025-01-01/a.mp4")
+	if got := f.run(t, "check"); got != 0 || !strings.Contains(f.out.String(), "older archive: 2 files, 1 of them without a date") {
+		t.Errorf("check = %d\n%s%s", got, f.out, f.err)
+	}
+	f.vars["RCLONE_LEGACY_ROOT"] = "clips:/typo"
+	if got := f.run(t, "check"); got != 1 || !strings.Contains(f.err.String(), "directory not found") {
+		t.Errorf("a folder that does not exist: check = %d, %s", got, f.err)
 	}
 }
 

@@ -5,7 +5,7 @@
 | Command | What it does |
 |---|---|
 | `protect-clips` | Runs the service |
-| `protect-clips check` | Lists the cameras, downloads the newest wanted clip, lists the archive. Saves nothing. The archive's folder must exist |
+| `protect-clips check` | Lists the cameras, downloads the newest wanted clip, lists the archive and, if set, the older one. Saves nothing. The archives' folders must exist |
 | `protect-clips accept <event id> --reason "..."` | Gives up on a missing clip. Needs the running service in the same container |
 | `protect-clips version` | Prints the version |
 

@@ -88,6 +88,7 @@ type parts struct {
 	policy event.Policy
 	client *protect.Client
 	store  archive.Rclone
+	legacy *archive.Rclone // nil without one
 }
 
 // build prepares everything. cleanup removes the copy of the rclone configuration.
@@ -129,8 +130,13 @@ func (a app) build(m *metrics.Metrics) (p parts, cleanup func(), err error) {
 		}
 		return out
 	}
+	store := archive.Rclone{Bin: bin, Config: path, Root: cfg.RcloneRoot}
+	var legacy *archive.Rclone
+	if cfg.RcloneLegacyRoot != "" {
+		legacy = &archive.Rclone{Bin: bin, Config: path, Root: cfg.RcloneLegacyRoot}
+	}
 	return parts{
-		cfg: cfg, client: client, store: archive.Rclone{Bin: bin, Config: path, Root: cfg.RcloneRoot},
+		cfg: cfg, client: client, store: store, legacy: legacy,
 		policy: event.Policy{
 			Approved: cfg.Cameras, Ignored: cfg.IgnoreCameras,
 			ExcludedTypes: set(event.DefaultExcludedTypes), ExcludedDetections: set(event.DefaultExcludedDetections),
@@ -150,8 +156,8 @@ func (a app) serve(ctx context.Context) error {
 	opt := worker.DefaultOptions()
 	opt.Policy, opt.MaxLength, opt.Zone = p.policy, p.cfg.MaxEventLength, p.cfg.Zone
 	opt.Purge, opt.KeepDays = p.cfg.Purge, p.cfg.RetentionDays
-	if p.cfg.RcloneLegacyRoot != "" {
-		opt.Legacy = archive.Rclone{Bin: p.store.Bin, Config: p.store.Config, Root: p.cfg.RcloneLegacyRoot}
+	if p.legacy != nil {
+		opt.Legacy = p.legacy
 	}
 	if a.tune != nil {
 		a.tune(&opt)
@@ -238,7 +244,31 @@ func (a app) check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.stdout, "archive: %d files\nnothing was uploaded\n", len(files))
+	fmt.Fprintf(a.stdout, "archive: %d files\n", len(files))
+	if p.legacy != nil {
+		if err := a.checkLegacy(ctx, p.legacy); err != nil {
+			return fmt.Errorf("RCLONE_LEGACY_ROOT: %w", err)
+		}
+	}
+	fmt.Fprintln(a.stdout, "nothing was uploaded")
+	return nil
+}
+
+func (a app) checkLegacy(ctx context.Context, legacy worker.Legacy) error {
+	files, err := legacy.List(ctx)
+	if err != nil {
+		return err
+	}
+	undated := 0
+	for _, f := range files {
+		if _, ok := worker.LegacyDate(f.Path); !ok {
+			undated++
+		}
+	}
+	if undated > 0 && undated == len(files) {
+		return worker.ErrNoDates
+	}
+	fmt.Fprintf(a.stdout, "older archive: %d files, %d of them without a date\n", len(files), undated)
 	return nil
 }
 

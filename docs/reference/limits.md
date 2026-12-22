@@ -15,8 +15,10 @@
 | Event that has not ended | reported as `never_ended` after 1 hour |
 | Giving up | 29 days after the event if it was tried for a day, or 30 days after it if it was tried at all. Leaves a [`.lost.json`](file-names.md) record |
 | Listing with fewer files than before | not believed if more than 20 files and over 5% are gone |
-| Purge, if it is [on](../how-to/delete-old-clips.md) | once a day, at most 500 files, the oldest first. A clip's age counts from the start of its event, a file of the older archive's from the end of its day in the last time zone |
-| Purge refused | when the last listing or event query failed, or our clock and Protect's differ by over 1 hour. Tried again after 1 hour, also after a deletion failed |
+| Purge, if it is [on](../how-to/delete-old-clips.md) | after each start and then once a day, each time at most 500 files, the oldest first. A clip's age counts from the start of its event, a file of the older archive's from the end of its day in the last time zone |
+| No purge | while the last listing, event query or full check failed, or our clock and Protect's differ by over 1 hour |
+| Purge without success | when a file could not be deleted (the others still are; after 10 failures it gives up), more than 500 files are too old, or the older archive cannot be listed or has not one file named `camera/YYYY-MM-DD/file`. The next one is a day later, or after 1 hour if nothing could be deleted |
+| Never purged | files whose names have no date, or one before 2012: a recorder whose clock was reset |
 | Timeouts | query 30 s, download 5 min, listing 2 min, upload 7 min |
 | File name | at most 143 bytes, which also fits after encryption by rclone |
 

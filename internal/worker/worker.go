@@ -147,7 +147,12 @@ type Worker struct {
 	protectOK   bool     // the last event query worked
 	archiveOK   bool     // the last call to the archive worked
 	listOK      bool     // the last listing was accepted
+	fullOK      bool     // the last full check worked
 	victims     []victim // what the running purge has yet to delete
+	purged      int      // by the running purge
+	purgeErrors int      // in the running purge
+	purgeBehind bool     // more files are too old than one purge deletes
+	purgeStuck  bool     // the running purge could not do its work
 	failed      bool     // the last attempt to save a clip failed
 	fullFails   int      // full checks that failed in a row
 	uploadFails int      // uploads that failed in a row
@@ -231,7 +236,7 @@ func (w *Worker) round(ctx context.Context) {
 		w.check(ctx, "fast", w.fast)
 	}
 	if w.protectOK && w.due(w.nextFull) {
-		if w.check(ctx, "full", w.full) {
+		if w.fullOK = w.check(ctx, "full", w.full); w.fullOK {
 			w.fullFails, w.nextFull = 0, w.opt.Now().Add(w.opt.FullEvery)
 		} else {
 			w.nextFull = w.opt.Now().Add(backoff(fullRetry, w.fullFails, maxPause))
