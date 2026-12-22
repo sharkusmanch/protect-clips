@@ -18,8 +18,8 @@ import (
 
 const (
 	slack          = 2 * time.Second  // a clip may be this much shorter than its event, but not than half of it
-	footageWait    = 20 * time.Minute // how long to wait for the rest of the footage, or for a better one
-	footageTries   = 5                // and how often to look, as Protect may be away in the meantime
+	shortWait      = 20 * time.Minute // how long to wait for the rest of the footage
+	shortTries     = 5                // and how often to look, as Protect may be away in the meantime
 	lowResFinal    = 24 * time.Hour   // Protect has nothing better than low resolution for an event this old
 	maxPause       = time.Hour        // between attempts
 	maxUploadPause = 15 * time.Minute // between any uploads, while the archive refuses them
@@ -82,33 +82,31 @@ func (w *Worker) save(ctx context.Context, c *clip) {
 		w.fail(ctx, c, metrics.Download, unreadable{err})
 		return
 	}
-	want := time.Duration(e.EndMS-e.StartMS) * time.Millisecond
-	w.mu.Lock()
-	pixels := w.cameras[e.CameraID].pixels
-	w.mu.Unlock()
-	name.Short = info.Duration < want-min(slack, want/2)
-	name.LowRes = info.Width*info.Height*10 < pixels*9
-	switch {
-	case name.Short:
+	if want := time.Duration(e.EndMS-e.StartMS) * time.Millisecond; info.Duration < want-min(slack, want/2) {
 		// The camera may still be sending the rest. Protect only ever adds footage to a time range, so
 		// the last download is also the longest.
-		if w.wait(c) {
+		if c.shortSince.IsZero() {
+			c.shortSince = w.opt.Now()
+		}
+		if c.shorts++; c.shorts < shortTries || w.opt.Now().Before(c.shortSince.Add(shortWait)) {
 			w.fail(ctx, c, metrics.Short, fmt.Errorf("%v of footage for an event of %v", info.Duration, want))
 			return
 		}
-	case name.LowRes && w.opt.Now().Sub(time.UnixMilli(e.EndMS)) < lowResFinal:
-		// In the first seconds after an event Protect sometimes has only the low-resolution footage ready.
-		if w.wait(c) {
-			w.fail(ctx, c, metrics.LowRes, fmt.Errorf("footage of %dx%d is below the camera's resolution", info.Width, info.Height))
-			return
-		}
+		name.Short = true
 	}
+	w.mu.Lock()
+	pixels := w.cameras[e.CameraID].pixels
+	w.mu.Unlock()
+	name.LowRes = info.Width*info.Height*10 < pixels*9
 
 	if d := w.opt.Policy.Decide(e); d != event.Want {
 		w.log.Error("not uploading: the camera is not approved", "event_id", e.ID, "camera", name.Camera)
 		w.mu.Lock()
 		c.reason = metrics.CameraHeld
 		w.mu.Unlock()
+		return
+	}
+	if name.LowRes && w.stillLowRes(c, name.Path()) {
 		return
 	}
 	begin = w.opt.Now()
@@ -140,13 +138,23 @@ func (w *Worker) save(ctx context.Context, c *clip) {
 	w.verified(ctx, c, name, size)
 }
 
-// wait reports whether to try again later because Protect may have better footage then.
-func (w *Worker) wait(c *clip) bool {
-	if c.waitSince.IsZero() {
-		c.waitSince = w.opt.Now()
+// stillLowRes reports whether the archive has this very clip already.
+func (w *Worker) stillLowRes(c *clip, path string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, ok := w.saved[c.event.ID][path]; !ok {
+		return false
 	}
-	c.waits++
-	return c.waits < footageTries || w.opt.Now().Before(c.waitSince.Add(footageWait))
+	w.awaitBetter(c)
+	return true
+}
+
+// awaitBetter keeps a clip that is saved in low resolution among the missing ones: in the first seconds after
+// an event Protect sometimes has nothing better ready. Few tries, as there may never be more. The caller holds mu.
+func (w *Worker) awaitBetter(c *clip) {
+	c.attempts, c.lastError = 0, ""
+	c.nextTry = w.opt.Now().Add(backoff(time.Minute, c.lowRes, lowResFinal))
+	c.lowRes++
 }
 
 // nameOf returns the clip name for an event. The caller holds mu.
@@ -163,20 +171,23 @@ func (w *Worker) verified(ctx context.Context, c *clip, n clipname.Name, size in
 	if c.firstSeen.Sub(end) > w.opt.FastWindow {
 		lane = metrics.Backfill
 	}
-	w.m.EventToVerified.WithLabelValues(lane).Observe(now.Sub(end).Seconds())
 	w.m.Verified.WithLabelValues(n.Camera).Inc()
 	if n.Short {
 		w.m.Short.WithLabelValues(n.Camera).Inc()
-	}
-	if n.LowRes {
-		w.m.LowRes.WithLabelValues(n.Camera).Inc()
 	}
 	w.log.Info("saved", "event_id", n.EventID, "camera", n.Camera, "path", path, "bytes", size, "lane", lane,
 		"seconds_after_end", int(now.Sub(end).Seconds()))
 
 	w.mu.Lock()
+	if saved, _ := w.copies(c.event); !saved {
+		w.m.EventToVerified.WithLabelValues(lane).Observe(now.Sub(end).Seconds())
+	}
 	w.addFile(path, file{n, size})
-	delete(w.missing, n.EventID)
+	if n.LowRes && !w.has(c.event) {
+		w.awaitBetter(c)
+	} else {
+		w.done(c.event)
+	}
 	var replaced []string
 	for p, f := range w.saved[n.EventID] {
 		// The clip of a longer event can be the worse one, when it was made much later. Then both stay.
@@ -216,9 +227,9 @@ func (w *Worker) fail(ctx context.Context, c *clip, stage string, err error) {
 	defer w.mu.Unlock()
 	c.reason, c.lastError, c.nextTry = stage, err.Error(), now.Add(backoff(time.Minute, c.attempts, maxPause))
 	c.attempts++
-	if stage == metrics.Short || stage == metrics.LowRes {
-		c.nextTry = now.Add(backoff(time.Minute, c.waits-1, maxPause))
-		if deadline := c.waitSince.Add(footageWait); now.Before(deadline) && c.nextTry.After(deadline) {
+	if stage == metrics.Short {
+		c.nextTry = now.Add(backoff(time.Minute, c.shorts-1, maxPause))
+		if deadline := c.shortSince.Add(shortWait); now.Before(deadline) && c.nextTry.After(deadline) {
 			c.nextTry = deadline
 		}
 	}
@@ -233,8 +244,8 @@ func failureReason(stage string, err error) string {
 	var status protect.StatusError
 	var path *fs.PathError
 	switch {
-	case stage == metrics.Short, stage == metrics.LowRes:
-		return stage
+	case stage == metrics.Short:
+		return "short"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case stage != metrics.Download:

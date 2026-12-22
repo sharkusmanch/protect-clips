@@ -19,8 +19,8 @@ current state. `camera` is the camera's folder name in the archive. Excluded cam
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `missing` | gauge | `camera`, `reason` | Events without a verified clip |
-| `oldest_missing_age_seconds` | gauge | `camera` | Age of the oldest one, not counting `too_long`, `never_ended` and `camera_held`. From the event's end or from when it was first seen, whichever is later |
+| `missing` | gauge | `camera`, `reason` | Events without a verified clip, and as `lowres` those saved in low resolution that may still be replaced |
+| `oldest_missing_age_seconds` | gauge | `camera` | Age of the oldest one, not counting `too_long`, `never_ended`, `camera_held` and `lowres`. From the event's end or from when it was first seen, whichever is later |
 | `lost` | gauge | `camera` | Events recorded in the archive as impossible to save |
 
 Reasons: `waiting`, `download`, `short`, `lowres`, `upload`, `verify`, `too_long`, `never_ended`, `camera_held`.
@@ -42,7 +42,6 @@ Reasons: `waiting`, `download`, `short`, `lowres`, `upload`, `verify`, `too_long
 |---|---|
 | `download` | `certificate`, `connection`, `disk`, `login`, `not_video`, `status`, `timeout`, `truncated`, `unreadable` |
 | `short` | `short` |
-| `lowres` | `lowres` |
 | `upload` | `rclone`, `timeout` |
 | `verify` | `rclone`, `timeout` |
 
@@ -50,7 +49,7 @@ Reasons: `waiting`, `download`, `short`, `lowres`, `upload`, `verify`, `too_long
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `event_to_verified_seconds` | histogram | `lane` | From an event's end to its verified clip. `backfill` if it was found over 6 hours after its end, otherwise `live` |
+| `event_to_verified_seconds` | histogram | `lane` | From an event's end to its first verified clip. `backfill` if it was found over 6 hours after its end, otherwise `live` |
 | `export_duration_seconds` | histogram | | Time to download a clip |
 | `upload_duration_seconds` | histogram | | Time to upload and check a clip |
 
@@ -59,7 +58,7 @@ Reasons: `waiting`, `download`, `short`, `lowres`, `upload`, `verify`, `too_long
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `short_total` | counter | `camera` | Clips saved although shorter than their event |
-| `lowres_total` | counter | `camera` | Clips saved below the camera's resolution |
+| `lowres_total` | counter | `camera` | Clips kept below the camera's resolution. Counted when no better one is expected any more: at once if the event is over a day old, otherwise a day after it |
 | `unknown_type_total` | counter | `type` | Events of a type this version does not know. They are saved |
 
 ## Cameras and archive

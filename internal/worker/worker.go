@@ -111,14 +111,15 @@ const (
 
 // clip is a finished event without a verified clip.
 type clip struct {
-	event     event.Event
-	firstSeen time.Time
-	reason    string
-	attempts  int
-	lastError string
-	nextTry   time.Time
-	waitSince time.Time // when the footage was first found to be too short or in low resolution
-	waits     int       // how often it was
+	event      event.Event
+	firstSeen  time.Time
+	reason     string
+	attempts   int
+	lastError  string
+	nextTry    time.Time
+	shortSince time.Time // when the footage was first found to be too short
+	shorts     int       // how often it was
+	lowRes     int       // how often Protect had only low resolution
 }
 
 // file is a clip in the archive, or a record that there is none.
@@ -231,6 +232,7 @@ func (w *Worker) round(ctx context.Context) {
 	if !w.listed {
 		return // everything would look missing
 	}
+	w.settle()
 	if w.due(w.nextFast) {
 		w.nextFast = w.opt.Now().Add(w.opt.FastEvery)
 		w.check(ctx, "fast", w.fast)
@@ -359,23 +361,50 @@ func (w *Worker) list(ctx context.Context) error {
 	if len(strange) > 0 {
 		w.log.Warn("files in the archive that are not clips", "count", len(strange), "first", strange[0])
 	}
-	for id, c := range w.missing {
-		if w.has(c.event) {
-			delete(w.missing, id)
-		}
-	}
 	w.listed = true
 	return nil
 }
 
 // has reports whether an event needs no further work. The caller holds mu.
 func (w *Worker) has(e event.Event) bool {
+	saved, lowRes := w.copies(e)
+	return saved && !(lowRes && w.opt.Now().Sub(time.UnixMilli(e.EndMS)) < lowResFinal)
+}
+
+// copies reports whether the archive has an event, and whether that is in low resolution only. The caller
+// holds mu.
+func (w *Worker) copies(e event.Event) (saved, lowRes bool) {
 	for _, f := range w.saved[e.ID] {
 		if f.covers(e) {
-			return true
+			if !f.LowRes {
+				return true, false
+			}
+			saved, lowRes = true, true
 		}
 	}
-	return false
+	return saved, lowRes
+}
+
+// settle removes the events that need no further work from the missing ones.
+func (w *Worker) settle() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, c := range w.missing {
+		if w.has(c.event) {
+			w.done(c.event)
+		}
+	}
+}
+
+// done removes an event from the missing ones. The caller holds mu.
+func (w *Worker) done(e event.Event) {
+	if _, ok := w.missing[e.ID]; !ok {
+		return
+	}
+	delete(w.missing, e.ID)
+	if _, lowRes := w.copies(e); lowRes {
+		w.m.LowRes.WithLabelValues(w.name(e.CameraID)).Inc()
+	}
 }
 
 // addFile records a file in the archive. The caller holds mu.
@@ -551,7 +580,7 @@ func (w *Worker) observe(events []event.Event) error {
 			continue // a later check will see it again
 		}
 		if ended {
-			if !w.has(e) {
+			if saved, _ := w.copies(e); !saved {
 				w.count(e, d)
 			}
 			if d == event.Want {
@@ -560,7 +589,7 @@ func (w *Worker) observe(events []event.Event) error {
 			}
 		}
 		if w.has(e) {
-			delete(w.missing, e.ID)
+			w.done(e)
 			continue
 		}
 		c := w.missing[e.ID]
@@ -568,7 +597,7 @@ func (w *Worker) observe(events []event.Event) error {
 			c = &clip{firstSeen: now, reason: metrics.Waiting}
 			w.missing[e.ID] = c
 		} else if c.event.StartMS != e.StartMS || c.event.EndMS != e.EndMS {
-			c.nextTry, c.attempts, c.waitSince, c.waits = time.Time{}, 0, time.Time{}, 0
+			c.nextTry, c.attempts, c.shortSince, c.shorts, c.lowRes = time.Time{}, 0, time.Time{}, 0, 0
 		}
 		c.event = e
 		switch {
@@ -648,8 +677,9 @@ func (w *Worker) publishLocked() {
 	missing, age, lost := map[key]int{}, map[string]time.Duration{}, map[string]int{}
 	for _, c := range w.missing {
 		cam := w.name(c.event.CameraID)
-		missing[key{cam, c.reason}]++
-		if !c.skipped() {
+		reason := w.reason(c)
+		missing[key{cam, reason}]++
+		if reason != metrics.LowRes && !c.skipped() {
 			age[cam] = max(age[cam], now.Sub(c.since()))
 		}
 	}
@@ -687,6 +717,15 @@ func (w *Worker) publishLocked() {
 	}
 }
 
+// reason is why a clip is still among the missing ones. What is saved in low resolution is not in danger, even
+// when the next try fails. The caller holds mu.
+func (w *Worker) reason(c *clip) string {
+	if saved, _ := w.copies(c.event); saved && !c.skipped() {
+		return metrics.LowRes
+	}
+	return c.reason
+}
+
 // since is when we could first have saved the clip: a backfill of old events is not late.
 func (c *clip) since() time.Time { return later(time.UnixMilli(c.event.EndMS), c.firstSeen) }
 
@@ -699,7 +738,7 @@ func (w *Worker) Status() web.Status {
 		s.Missing = append(s.Missing, web.MissingClip{
 			EventID: c.event.ID, Camera: w.name(c.event.CameraID), Type: clipname.Kind(c.event),
 			Start:   time.UnixMilli(c.event.StartMS).In(w.opt.Zone).Format(time.RFC3339),
-			Seconds: c.event.Seconds(), Reason: c.reason, Attempts: c.attempts, LastError: c.lastError,
+			Seconds: c.event.Seconds(), Reason: w.reason(c), Attempts: c.attempts, LastError: c.lastError,
 		})
 	}
 	sort.Slice(s.Missing, func(i, j int) bool {

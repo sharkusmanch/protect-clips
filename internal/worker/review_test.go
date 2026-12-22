@@ -123,7 +123,7 @@ func TestWorseClipReplacesNothing(t *testing.T) {
 			e.EndMS += 20_000
 			r.set(e)
 			r.footage = func(export) ([]byte, error) { return worse, nil }
-			r.run(hour)
+			r.run(25 * hour)
 			r.want("files", len(r.files), 2)
 			r.want("the good clip", r.files[good].Path, good)
 			r.wantMissing("Yard", name, 0)

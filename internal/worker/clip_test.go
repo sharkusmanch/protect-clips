@@ -66,66 +66,185 @@ func TestLowRes(t *testing.T) {
 	}
 }
 
-// Right after an event Protect can answer with the low-resolution footage, and a little later with the full one.
-func TestLowResRecovers(t *testing.T) {
+// Right after an event Protect can answer with the low-resolution footage, and a little later with the full
+// one. The first is saved at once, as Protect may be gone a minute later, and then replaced.
+func TestLowResIsReplaced(t *testing.T) {
 	r := newRig(t)
 	r.add("a", minute, length)
-	n := 0
-	r.footage = func(export) ([]byte, error) {
-		if n++; n == 1 {
-			return mp4test.Build(16*time.Second, 640, 360, 100), nil
-		}
-		return mp4test.Build(16*time.Second, 1920, 1080, 100), nil
-	}
+	r.footage = lowThenFull(1)
 	r.run(30 * time.Second)
-	r.want("uploads", len(r.puts), 0)
+	r.want("uploads", len(r.puts), 1)
+	r.want("marked", strings.Contains(r.puts[0], ") lowres [a]"), true)
 	r.wantMissing("Yard", "lowres", 1)
-	r.want("failures_total", value(r.m.Failures.WithLabelValues("Yard", "lowres", "lowres")), 1)
-	r.want("last error", r.w.Status().Missing[0].LastError, "footage of 640x360 is below the camera's resolution")
+	r.want("age", value(r.m.OldestMissingAge.WithLabelValues("Yard")), 0)
+	r.want("lowres_total", value(r.m.LowRes.WithLabelValues("Yard")), 0)
 	r.run(minute)
 	r.want("exports", len(r.exports), 2)
-	r.want("uploads", len(r.puts), 1)
-	r.want("marked", strings.Contains(r.puts[0], "lowres"), false)
+	r.want("files", len(r.files), 1)
+	r.want("marked", strings.Contains(r.puts[1], "lowres"), false)
+	r.wantMissing("Yard", "lowres", 0)
 	r.want("lowres_total", value(r.m.LowRes.WithLabelValues("Yard")), 0)
+	r.want("clips in the live lane", r.lane("live"), 1)
+	r.want("failures", value(r.m.Failures.WithLabelValues("Yard", "download", "truncated")), 0)
+	r.run(25 * hour)
+	r.want("exports in the end", len(r.exports), 2)
+}
+
+func TestLowResForGood(t *testing.T) {
+	r := newRig(t)
+	r.add("a", minute, length)
+	r.footage = lowThenFull(1000)
+	r.run(23 * hour)
+	r.want("pauses", gaps(r.exports), []time.Duration{1 * minute, 2 * minute, 4 * minute, 8 * minute, 16 * minute,
+		32 * minute, 64 * minute, 128 * minute, 256 * minute, 512 * minute})
+	r.want("uploads", len(r.puts), 1)
+	r.wantMissing("Yard", "lowres", 1)
+	r.want("age", value(r.m.OldestMissingAge.WithLabelValues("Yard")), 0)
+	r.run(65 * minute)
+	r.wantMissing("Yard", "lowres", 0)
+	r.want("lowres_total", value(r.m.LowRes.WithLabelValues("Yard")), 1)
+	r.want("missing", len(r.w.Status().Missing), 0)
+	n := len(r.exports)
+	r.restart()
+	r.run(24 * hour)
+	r.want("exports after that", len(r.exports), n)
+}
+
+// A clip that is saved, if only in low resolution, is not late, whatever goes wrong with the better one.
+func TestLowResAndThenNothing(t *testing.T) {
+	r := newRig(t)
+	r.add("a", minute, length)
+	low := lowThenFull(1000)
+	r.footage = func(e export) ([]byte, error) {
+		if len(r.exports) > 1 {
+			return nil, protect.ErrTruncated
+		}
+		return low(e)
+	}
+	r.run(10 * hour)
+	r.want("files", len(r.files), 1)
+	r.wantMissing("Yard", "download", 0)
+	r.wantMissing("Yard", "lowres", 1)
+	m := r.w.Status().Missing[0]
+	r.want("status", m.Reason+": "+m.LastError, "lowres: "+protect.ErrTruncated.Error())
+	r.want("age", value(r.m.OldestMissingAge.WithLabelValues("Yard")), 0)
+	r.run(15 * hour)
+	r.wantMissing("Yard", "lowres", 0)
+	r.want("lowres_total", value(r.m.LowRes.WithLabelValues("Yard")), 1)
+	r.want("files", len(r.files), 1)
+	r.want("lost", len(r.lost), 0)
+}
+
+func TestLowResIsReplacedAfterRestart(t *testing.T) {
+	r := newRig(t)
+	r.add("a", minute, length)
+	r.footage = lowThenFull(3)
+	r.run(2 * minute)
+	r.want("marked", strings.Contains(r.puts[0], "lowres"), true)
+	r.spend(9 * hour) // so that only the full check sees the event
+	r.restart()
+	r.run(5 * minute)
+	r.want("events_seen_total, as it was saved before", value(r.m.EventsSeen.WithLabelValues("Yard", "smartDetectZone")), 0)
+	r.want("files", len(r.files), 1)
+	r.want("uploads", len(r.puts), 2)
+	r.want("marked", strings.Contains(r.puts[1], "lowres"), false)
+}
+
+// The better clip is not given up when the archive is away for longer than the first few tries.
+func TestLowResIsReplacedAfterAnOutage(t *testing.T) {
+	r := newRig(t)
+	r.add("a", minute, length)
+	r.footage = lowThenFull(1)
+	r.run(30 * time.Second)
+	r.putErr = func(clipname.Name) error { return errors.New("the archive is full") }
+	r.run(5 * hour)
+	r.want("files", len(r.files), 1)
+	r.wantMissing("Yard", "lowres", 1)
+	r.putErr = nil
+	r.run(2 * hour)
+	r.want("files", len(r.files), 1)
+	r.want("marked", strings.Contains(r.puts[len(r.puts)-1], "lowres"), false)
 	r.wantMissing("Yard", "lowres", 0)
 }
 
-func TestLowResStays(t *testing.T) {
+func TestLowResAfterAFailure(t *testing.T) {
 	r := newRig(t)
 	r.add("a", minute, length)
-	r.footage = func(export) ([]byte, error) { return mp4test.Build(16*time.Second, 640, 360, 100), nil }
-	r.run(19 * minute)
-	r.want("uploads", len(r.puts), 0)
-	r.run(2 * minute)
-	r.want("exports at 0, 1, 3, 7, 15 and 20 min", len(r.exports), 6)
-	r.want("uploads", len(r.puts), 1)
-	r.want("marked", strings.Contains(r.puts[0], ") lowres [a]"), true)
+	low := lowThenFull(1000)
+	r.footage = func(e export) ([]byte, error) {
+		if len(r.exports) == 1 {
+			return nil, protect.ErrTruncated
+		}
+		return low(e)
+	}
+	r.run(90 * time.Second)
+	s := r.w.Status().Missing[0]
+	r.want("status", fmt.Sprintf("%s, %d attempts, error %q", s.Reason, s.Attempts, s.LastError), `lowres, 0 attempts, error ""`)
 }
 
-// The 20 minutes are for a clip, not for each thing that can be wrong with it.
-func TestShortAndLowResShareTheWait(t *testing.T) {
+func TestGrownEventInLowRes(t *testing.T) {
+	r := newRig(t)
+	e := r.add("a", minute, length)
+	r.footage = lowThenFull(6)
+	r.run(20 * minute)
+	r.want("exports at 0, 1, 3, 7 and 15 min", len(r.exports), 5)
+	e.EndMS += 2000
+	r.set(e)
+	r.run(3 * minute)
+	r.want("exports", len(r.exports), 7)
+	r.want("files", len(r.files), 1)
+	r.want("marked", strings.Contains(r.puts[len(r.puts)-1], "lowres"), false)
+}
+
+// A day later there is nothing to wait for, even if Protect cannot be asked.
+func TestLowResIsFinalWithoutProtect(t *testing.T) {
 	r := newRig(t)
 	r.add("a", minute, length)
-	n := 0
+	r.footage = lowThenFull(1000)
+	r.run(23 * hour)
+	r.eventsErr = errors.New("no route to host")
+	r.run(65 * minute)
+	r.wantMissing("Yard", "lowres", 0)
+	r.want("lowres_total", value(r.m.LowRes.WithLabelValues("Yard")), 1)
+}
+
+func TestShortAndLowRes(t *testing.T) {
+	r := newRig(t)
+	r.add("a", minute, length)
 	r.footage = func(export) ([]byte, error) {
-		if n++; n%2 == 1 {
-			return mp4test.Build(6*time.Second, 1920, 1080, 100), nil
+		if len(r.exports) <= 6 {
+			return mp4test.Build(6*time.Second, 640, 360, 100), nil
 		}
-		return mp4test.Build(16*time.Second, 640, 360, 100), nil
+		return mp4test.Build(16*time.Second, 1920, 1080, 100), nil
 	}
 	r.run(21 * minute)
-	r.want("exports", len(r.exports), 6)
 	r.want("uploads", len(r.puts), 1)
-	r.want("marked", strings.Contains(r.puts[0], ") lowres [a]"), true)
+	r.want("marked", strings.Contains(r.puts[0], ") short lowres [a]"), true)
+	r.wantMissing("Yard", "lowres", 1)
+	r.run(5 * minute)
+	r.want("uploads", len(r.puts), 2)
+	r.want("files", len(r.files), 1)
+	r.want("marked", strings.Contains(r.puts[1], ") [a]"), true)
 }
 
 func TestLowResIsFinalAfterADay(t *testing.T) {
 	for age, exports := range map[time.Duration]int{24*hour - 10*minute: 2, 24*hour + 10*minute: 1} {
 		r := newRig(t)
 		r.add("a", age, length)
-		r.footage = func(export) ([]byte, error) { return mp4test.Build(16*time.Second, 640, 360, 100), nil }
+		r.footage = lowThenFull(1000)
 		r.run(2 * minute)
 		r.want(fmt.Sprintf("exports of an event %v ago", age), len(r.exports), exports)
+		r.want("uploads", len(r.puts), 1)
+	}
+}
+
+// lowThenFull answers a number of exports in low resolution.
+func lowThenFull(low int) func(export) ([]byte, error) {
+	return func(export) ([]byte, error) {
+		if low--; low >= 0 {
+			return mp4test.Build(16*time.Second, 640, 360, 100), nil
+		}
+		return mp4test.Build(16*time.Second, 1920, 1080, 100), nil
 	}
 }
 
@@ -186,7 +305,7 @@ func TestFailureReasons(t *testing.T) {
 			r.putErr = func(clipname.Name) error { r.listErr = tt.put; return tt.put }
 			r.run(30 * time.Second)
 			r.want("failures_total", value(r.m.Failures.WithLabelValues("Yard", tt.stage, tt.reason)), 1)
-			r.want("series", testutil.CollectAndCount(r.m.Failures), 30) // 15 per camera: no reason was made up
+			r.want("series", testutil.CollectAndCount(r.m.Failures), 28) // 14 per camera: no reason was made up
 			r.wantMissing("Yard", tt.stage, 1)
 			r.want("saved", len(r.files), 0)
 			r.want("uploaded_total", value(r.m.Uploaded.WithLabelValues("Yard")) == 1, tt.stage == "verify")
@@ -381,7 +500,7 @@ func TestGrownEventReplacesLostRecord(t *testing.T) {
 	e.EndMS += 10_000
 	r.set(e)
 	r.footage = func(export) ([]byte, error) { return mp4test.Build(26*time.Second, 640, 360, 100), nil } // even a poor one
-	r.run(25 * minute)
+	r.run(2 * minute)
 	r.want("saved", r.saved(), "a")
 	r.want("lost", value(r.m.Lost.WithLabelValues("Yard")), 0)
 }

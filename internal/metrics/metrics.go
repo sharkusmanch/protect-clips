@@ -34,7 +34,6 @@ var MissingReasons = []string{Waiting, Download, Short, LowRes, Upload, Verify, 
 var FailureReasons = map[string][]string{
 	Download: {"certificate", "connection", "disk", "login", "not_video", "status", "timeout", "truncated", "unreadable"},
 	Short:    {"short"},
-	LowRes:   {"lowres"},
 	Upload:   {"rclone", "timeout"},
 	Verify:   {"rclone", "timeout"},
 }
@@ -127,8 +126,8 @@ func New() *Metrics {
 		CertificateMatch:  gauge("certificate_match", "0 when Protect presented a certificate other than the pinned one."),
 		CertificateExpiry: gauge("certificate_expiry_timestamp_seconds", "When Protect's certificate expires."),
 
-		Missing:          gauges("missing", "Events without a verified clip.", "camera", "reason"),
-		OldestMissingAge: gauges("oldest_missing_age_seconds", "Age of the oldest missing clip, without too_long, never_ended and camera_held.", "camera"),
+		Missing:          gauges("missing", "Events without a verified clip, and as lowres those that may still get a better one.", "camera", "reason"),
+		OldestMissingAge: gauges("oldest_missing_age_seconds", "Age of the oldest missing clip, without too_long, never_ended, camera_held and lowres.", "camera"),
 		Lost:             gauges("lost", "Events recorded in the archive as impossible to save.", "camera"),
 
 		EventsSeen:      counters("events_seen_total", "Wanted events that ended and were not in the archive yet.", "camera", "type"),
@@ -141,12 +140,12 @@ func New() *Metrics {
 		UploadedBytes:   counter("uploaded_bytes_total", "Bytes uploaded to the archive."),
 
 		EventToVerified: f.NewHistogramVec(seconds("event_to_verified_seconds",
-			"Time from the end of an event to its verified clip.", 30, 60, 120, 300, 600, 1800, 3600, 14400, 86400), []string{"lane"}),
+			"Time from the end of an event to its first verified clip.", 30, 60, 120, 300, 600, 1800, 3600, 14400, 86400), []string{"lane"}),
 		ExportDuration: f.NewHistogram(seconds("export_duration_seconds", "Time to download a clip.", slow...)),
 		UploadDuration: f.NewHistogram(seconds("upload_duration_seconds", "Time to upload and check a clip.", slow...)),
 
 		Short:       counters("short_total", "Clips saved although shorter than their event.", "camera"),
-		LowRes:      counters("lowres_total", "Clips saved in a lower resolution than the camera's.", "camera"),
+		LowRes:      counters("lowres_total", "Clips kept in a lower resolution than the camera's.", "camera"),
 		UnknownType: counters("unknown_type_total", "Events of a type this version does not know.", "type"),
 
 		Cameras:       gauges("cameras", "Cameras by state; missing ones are approved, but Protect does not list them.", "state"),

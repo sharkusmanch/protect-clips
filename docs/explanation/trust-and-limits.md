@@ -26,9 +26,9 @@ A verified clip is complete, long enough and arrived in full. Two things remain:
   Protect's own numbers back unchanged, in milliseconds and without any time zone. To be sure, look at a few clips
   now and then.
 - **Full quality.** Protect keeps full-quality footage for a limited time and afterwards still answers, with a small
-  low-quality version. It also does so now and then in the first seconds after an event, which is why a fresh clip in
-  low resolution is downloaded again for up to 20 minutes. If nothing better comes, the clip is kept, because it is
-  better than none, and marked `lowres`.
+  low-quality version. It also does so now and then in the first seconds after an event. Such a clip is saved, because
+  it is better than none, and marked `lowres`. If its event is less than a day old, the service keeps asking and
+  replaces it as soon as Protect has the full quality.
 
 ## The archive
 
